@@ -82,6 +82,25 @@ import '../utils/local_path.dart';
 
 // ─── BOOK DETAIL BOTTOM SHEET ───────────────────────────────
 
+class BookDetailPaneScope extends InheritedWidget {
+  const BookDetailPaneScope({
+    super.key,
+    required this.openBook,
+    required this.selectedBookId,
+    required super.child,
+  });
+
+  final bool Function(String itemId) openBook;
+  final String? selectedBookId;
+
+  static BookDetailPaneScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<BookDetailPaneScope>();
+
+  @override
+  bool updateShouldNotify(BookDetailPaneScope oldWidget) =>
+      selectedBookId != oldWidget.selectedBookId;
+}
+
 void showBookDetailSheet(
   BuildContext context,
   String itemId, {
@@ -91,6 +110,13 @@ void showBookDetailSheet(
 }) {
   if (AppPlatform.isTv) {
     openTvBook(context, {'id': itemId});
+    return;
+  }
+  if (sourcePlaylistId == null &&
+      sourceCollectionId == null &&
+      (context.getInheritedWidgetOfExactType<BookDetailPaneScope>()
+              ?.openBook(itemId) ??
+          false)) {
     return;
   }
   showStackableSheet(
@@ -106,6 +132,37 @@ void showBookDetailSheet(
       sourceCollectionId: sourceCollectionId,
       sourceCollectionName: sourceCollectionName,
     ),
+  );
+}
+
+class BookDetailPane extends StatefulWidget {
+  const BookDetailPane({
+    super.key,
+    required this.itemId,
+    required this.onClose,
+  });
+
+  final String itemId;
+  final VoidCallback onClose;
+
+  @override
+  State<BookDetailPane> createState() => _BookDetailPaneState();
+}
+
+class _BookDetailPaneState extends State<BookDetailPane> {
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _BookDetailSheetContent(
+    itemId: widget.itemId,
+    scrollController: _scrollController,
+    onClose: widget.onClose,
   );
 }
 
@@ -205,6 +262,7 @@ class _BookDetailSheetContent extends StatefulWidget {
   final String? sourcePlaylistId;
   final String? sourceCollectionId;
   final String? sourceCollectionName;
+  final VoidCallback? onClose;
   const _BookDetailSheetContent({
     required this.itemId,
     required this.scrollController,
@@ -213,11 +271,22 @@ class _BookDetailSheetContent extends StatefulWidget {
     this.sourcePlaylistId,
     this.sourceCollectionId,
     this.sourceCollectionName,
+    this.onClose,
   });
   @override State<_BookDetailSheetContent> createState() => _BookDetailSheetContentState();
 }
 
 class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
+  void _closeDetails([NavigatorState? navigator]) {
+    final onClose = widget.onClose;
+    if (onClose != null) {
+      onClose();
+      return;
+    }
+    final nav = navigator ?? Navigator.of(context);
+    if (nav.canPop()) nav.pop();
+  }
+
   Map<String, dynamic>? _item;
   Map<String, dynamic>? _rating;
   String? _asin;
@@ -721,12 +790,12 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
     final l = AppLocalizations.of(context)!;
     // In a desktop dialog the dialog already rounds and frames it; a sheet's
     // rounded top inside that read as a phone sheet stuck in a box.
-    final inDialog = ModalSurface.isDesktopOf(context);
+    final framed = widget.onClose != null || ModalSurface.isDesktopOf(context);
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: sheetFill(context, Theme.of(context).scaffoldBackgroundColor),
-        borderRadius: inDialog
+        borderRadius: framed
             ? BorderRadius.zero
             : const BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -752,7 +821,9 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
                 controller: widget.scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: SizedBox(
-                  height: MediaQuery.of(context).size.height * 0.85,
+                  height: widget.onClose == null
+                      ? MediaQuery.of(context).size.height * 0.85
+                      : 160,
                   child: Center(child: AdaptiveSpinner(strokeWidth: 2, color: cs.onSurface.withValues(alpha: 0.24))),
                 ),
               )
@@ -761,7 +832,9 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
                     controller: widget.scrollController,
                     physics: const AlwaysScrollableScrollPhysics(),
                     child: SizedBox(
-                      height: MediaQuery.of(context).size.height * 0.85,
+                      height: widget.onClose == null
+                          ? MediaQuery.of(context).size.height * 0.85
+                          : 160,
                       child: Center(child: Text(l.failedToLoad, style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant))),
                     ),
                   )
@@ -833,7 +906,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
     }
 
     return ListView(controller: widget.scrollController, padding: EdgeInsets.fromLTRB(20, 8, 20, 32 + MediaQuery.of(context).viewPadding.bottom), children: [
-      if (!ModalSurface.isDesktopOf(context)) Center(child: Container(width: 40, height: 4, margin: const EdgeInsets.only(bottom: 16),
+      if (widget.onClose == null && !ModalSurface.isDesktopOf(context)) Center(child: Container(width: 40, height: 4, margin: const EdgeInsets.only(bottom: 16),
         decoration: BoxDecoration(color: cs.onSurface.withValues(alpha: 0.24), borderRadius: BorderRadius.circular(2)))),
       if (_coverUrl != null) ...[
         Center(child: GestureDetector(
@@ -1456,7 +1529,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
               Icons.tag_rounded,
               g,
               onTap: () {
-                Navigator.of(context).pop();
+                _closeDetails();
                 AppShell.openLibraryWithGenreFilterGlobal(g);
               },
             )),
@@ -1464,7 +1537,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
               Icons.local_offer_outlined,
               t,
               onTap: () {
-                Navigator.of(context).pop();
+                _closeDetails();
                 AppShell.openLibraryWithTagFilterGlobal(t);
               },
             )),
@@ -2771,7 +2844,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
     if (!mounted) return;
     setState(() => _dockBusy = false);
     if (result.success) {
-      if (navigator.canPop()) navigator.pop();
+      _closeDetails(navigator);
       await lib.refresh();
       showNavigatorOverlayToast(
           rootNavigator,
@@ -2880,7 +2953,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
     if (!mounted) return;
     setState(() => _dockBusy = false);
     if (ok) {
-      if (navigator.canPop()) navigator.pop();
+      _closeDetails(navigator);
       await lib.refresh();
       showNavigatorOverlayToast(rootNavigator, l.bookDockRemoved(title),
           icon: Icons.delete_outline_rounded);
@@ -4044,7 +4117,7 @@ class _BookDetailSheetContentState extends State<_BookDetailSheetContent> {
         await player.stopWithoutSaving();
       }
       await lib.removeFromAbsorbing(widget.itemId);
-      if (navigator.canPop()) navigator.pop();
+      _closeDetails(navigator);
       await lib.refresh();
       showNavigatorOverlayToast(rootNavigator, l.deletedFromServer(title),
         icon: Icons.delete_outline_rounded);
