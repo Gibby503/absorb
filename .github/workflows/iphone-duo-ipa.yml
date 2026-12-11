@@ -46,7 +46,22 @@ jobs:
           original = podfile.read_text()
           placeholder = "# platform :ios, '13.0'"
           assert original.count(placeholder) == 1
-          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'"))
+          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
+          assert original.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
           flutter build ios --release --no-codesign --no-pub
