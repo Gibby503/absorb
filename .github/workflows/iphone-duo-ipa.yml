@@ -1,0 +1,86 @@
+name: iPhone Duo unsigned IPA
+
+on:
+  push:
+    branches: [iphone-duo-ipa]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Gibby503/absorb'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      ABSORB_SOURCE_SHA: 1624bc99f99e1ff488dadffe6664ef9ebd43ef13
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.ABSORB_SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify source and install Flutter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = 6550eb66abffc0ad9d2fb4db127835bec870e21b
+          test "$(cat .flutter-version)" = 3.47.0
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Build unsigned iPhone app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build ios --release --no-codesign --no-pub
+
+      - name: Verify device app and package IPA
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          plist="$app/Info.plist"
+          plutil -lint "$plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
+          minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
+          sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
+          platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
+          test "$sdk" = iphoneos27.1
+          test "$platform" = iPhoneOS
+          test "$(xcrun lipo -archs "$app/$executable")" = arm64
+          xcrun vtool -arch arm64 -show-build "$app/$executable" | tee "$RUNNER_TEMP/absorb-macho.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/absorb-macho.txt"
+          test -z "$(find "$app" -name embedded.mobileprovision -print -quit)"
+
+          dist="$PWD/dist"
+          stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
+          mkdir -p "$dist" "$stage/Payload"
+          ditto "$app" "$stage/Payload/Runner.app"
+          ipa="Absorb-iPhone-Duo-$version-$build.ipa"
+          (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
+          unzip -tq "$dist/$ipa"
+          unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
+          (cd "$dist" && shasum -a 256 "$ipa" | tee "$ipa.sha256")
+          {
+            printf 'Source commit: %s\nBundle: %s\nVersion: %s (%s)\n' "$ABSORB_SOURCE_SHA" "$bundle" "$version" "$build"
+            printf 'Platform: %s arm64\nSDK: %s\nMinimum iOS: %s\n' "$platform" "$sdk" "$minimum_os"
+            printf 'Bytes: %s\n' "$(stat -f %z "$dist/$ipa")"
+            xcodebuild -version
+          } | tee "$dist/build-info.txt"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Absorb-iPhone-Duo-unsigned
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
