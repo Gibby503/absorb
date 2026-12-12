@@ -77,7 +77,13 @@ Future<void> tapText(WidgetTester tester, String label) async {
   final target = find.text(label);
   await until(tester, () => target.evaluate().isNotEmpty, label);
   await tester.ensureVisible(target.first);
-  await tester.tap(target.first);
+  final hitTarget = target.hitTestable();
+  await until(
+    tester,
+    () => hitTarget.evaluate().isNotEmpty,
+    '$label can be tapped',
+  );
+  await tester.tap(hitTarget.first);
   await tester.pump();
 }
 
@@ -192,6 +198,10 @@ void main() {
         '[NativeSmoke] Signed into synthetic Audiobookshelf, restored=$restore',
       );
       await tapText(tester, 'Get Started');
+      await tapText(
+        tester,
+        'Got it',
+      ); // The beta-build logging notice follows Welcome.
       await tester.pump(const Duration(milliseconds: 400));
       // Enter via the same detail sheet used by the library tiles. This bypasses
       // the native UIKit tab bar, which is outside Flutter's test hit-testing.
