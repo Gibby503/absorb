@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:absorb/main.dart' as app;
+import 'package:absorb/screens/app_shell.dart';
 import 'package:absorb/screens/login_screen.dart';
 import 'package:absorb/services/audio_player_service.dart';
+import 'package:absorb/widgets/book_detail_sheet.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
@@ -11,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 const server = 'http://127.0.0.1:8765';
-const book = 'Harbor Audio Sample';
+const epubId = 'f91d5f43-1d0a-4080-86ef-043c089bd001';
 const itemId = 'f91d5f43-1d0a-4080-86ef-043c089bd002';
 const restore = bool.fromEnvironment('ABSORB_SMOKE_RESTORE');
 
@@ -31,27 +33,37 @@ class _BackupPicker extends FilePicker {
     bool lockParentWindow = false,
     bool readSequential = false,
   }) async {
-    final bytes = utf8.encode(jsonEncode({
-      'version': 3,
-      'accounts': [
-        {
-          'serverUrl': server,
-          'username': 'demo',
-          'token': 'local-absorb-fixture',
-          'userId': 'local-fixture-user',
-          'isLegacyToken': true,
-        },
-      ],
-      'settings': {'defaultSpeed': 1.25, 'hideEbookOnly': false},
-    }));
+    final bytes = utf8.encode(
+      jsonEncode({
+        'version': 3,
+        'accounts': [
+          {
+            'serverUrl': server,
+            'username': 'demo',
+            'token': 'local-absorb-fixture',
+            'userId': 'local-fixture-user',
+            'isLegacyToken': true,
+          },
+        ],
+        'settings': {'defaultSpeed': 1.25, 'hideEbookOnly': false},
+      }),
+    );
     return FilePickerResult([
-      PlatformFile(name: 'synthetic-absorb-backup.json', size: bytes.length, bytes: bytes),
+      PlatformFile(
+        name: 'synthetic-absorb-backup.json',
+        size: bytes.length,
+        bytes: bytes,
+      ),
     ]);
   }
 }
 
-Future<void> until(WidgetTester tester, bool Function() ready, String stage,
-    {Duration timeout = const Duration(seconds: 55)}) async {
+Future<void> until(
+  WidgetTester tester,
+  bool Function() ready,
+  String stage, {
+  Duration timeout = const Duration(seconds: 55),
+}) async {
   final watch = Stopwatch()..start();
   while (watch.elapsed < timeout) {
     await tester.pump(const Duration(milliseconds: 200));
@@ -71,24 +83,44 @@ Future<void> tapText(WidgetTester tester, String label) async {
 Future<Map<String, dynamic>> readProgress() async {
   final client = HttpClient();
   try {
-    final request = await client.getUrl(Uri.parse('$server/api/me/progress/$itemId'));
+    final request = await client.getUrl(
+      Uri.parse('$server/api/me/progress/$epubId'),
+    );
     final response = await request.close();
-    return jsonDecode(await response.transform(utf8.decoder).join()) as Map<String, dynamic>;
+    return jsonDecode(await response.transform(utf8.decoder).join())
+        as Map<String, dynamic>;
   } finally {
     client.close();
   }
 }
 
-Future<EpubLocation> readLocation(WidgetTester tester) async {
+Future<EpubLocation> readLocation(
+  WidgetTester tester, {
+  String? expected,
+  String? differentFrom,
+}) async {
   final viewerFinder = find.byType(EpubViewer);
-  await until(tester, () => viewerFinder.evaluate().isNotEmpty, 'native EPUB viewer');
-  final controller = tester.widget<EpubViewer>(viewerFinder.first).epubController;
+  await until(
+    tester,
+    () => viewerFinder.evaluate().isNotEmpty,
+    'native EPUB viewer',
+  );
+  final controller = tester
+      .widget<EpubViewer>(viewerFinder.first)
+      .epubController;
   final watch = Stopwatch()..start();
   while (watch.elapsed < const Duration(seconds: 50)) {
     await tester.pump(const Duration(milliseconds: 200));
     try {
-      final location = await controller.getCurrentLocation().timeout(const Duration(seconds: 2));
-      if (location.startCfi.startsWith('epubcfi(')) return location;
+      final location = await controller.getCurrentLocation().timeout(
+        const Duration(seconds: 2),
+      );
+      final cfi = location.startCfi;
+      if (cfi.startsWith('epubcfi(') &&
+          (expected == null || cfi == expected) &&
+          cfi != differentFrom) {
+        return location;
+      }
     } catch (_) {
       // The viewer is mounted before the native WKWebView and epub.js are ready.
     }
@@ -98,76 +130,112 @@ Future<EpubLocation> readLocation(WidgetTester tester) async {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('Native playback and EPUB resume after ${restore ? 'backup restore' : 'clean sign-in'}',
-      (tester) async {
-    expect(Platform.isIOS, isTrue);
-    app.main([]);
-    final signIn = find.byType(LoginScreen);
-    await until(tester, () => signIn.evaluate().isNotEmpty, 'fresh sign-in form');
-    if (restore) {
-      final normalPicker = FilePicker.platform;
-      FilePicker.platform = _BackupPicker();
-      addTearDown(() => FilePicker.platform = normalPicker);
-      await tapText(tester, 'Import');
-      await tapText(tester, 'Restore');
-    } else {
-      await tapText(tester, 'https://');
-      await tapText(tester, 'http://');
-      final fields = find.descendant(of: signIn, matching: find.byType(EditableText));
-      await until(tester, () => fields.evaluate().length >= 3, 'login fields');
-      for (final (index, value) in ['127.0.0.1:8765', 'demo', 'fixture-password'].indexed) {
-        await tester.ensureVisible(fields.at(index));
-        await tester.enterText(fields.at(index), value);
-        await tester.pump();
+  testWidgets(
+    'Native playback and EPUB resume after ${restore ? 'backup restore' : 'clean sign-in'}',
+    (tester) async {
+      expect(Platform.isIOS, isTrue);
+      app.main([]);
+      final signIn = find.byType(LoginScreen);
+      await until(
+        tester,
+        () => signIn.evaluate().isNotEmpty,
+        'fresh sign-in form',
+      );
+      if (restore) {
+        final normalPicker = FilePicker.platform;
+        FilePicker.platform = _BackupPicker();
+        addTearDown(() => FilePicker.platform = normalPicker);
+        await tapText(tester, 'Import');
+        await tapText(tester, 'Restore');
+      } else {
+        await tapText(tester, 'https://');
+        await tapText(tester, 'http://');
+        final fields = find.descendant(
+          of: signIn,
+          matching: find.byType(EditableText),
+        );
+        await until(
+          tester,
+          () => fields.evaluate().length >= 3,
+          'login fields',
+        );
+        for (final (index, value) in [
+          '127.0.0.1:8765',
+          'demo',
+          'fixture-password',
+        ].indexed) {
+          await tester.ensureVisible(fields.at(index));
+          await tester.enterText(fields.at(index), value);
+          await tester.pump();
+        }
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tapText(tester, 'Sign In');
       }
-      FocusManager.instance.primaryFocus?.unfocus();
-      await tester.pump(const Duration(milliseconds: 250));
-      await tapText(tester, 'Sign In');
-    }
-    await until(tester, () => signIn.evaluate().isEmpty, 'successful sign-in');
-    debugPrint('[NativeSmoke] Signed into synthetic Audiobookshelf, restored=$restore');
+      final shell = find.byType(AppShell);
+      await until(
+        tester,
+        () => shell.evaluate().isNotEmpty,
+        'successful sign-in',
+      );
+      debugPrint(
+        '[NativeSmoke] Signed into synthetic Audiobookshelf, restored=$restore',
+      );
+      await tapText(tester, 'Get Started');
+      await tester.pump(const Duration(milliseconds: 400));
+      // Enter via the same detail sheet used by the library tiles. This bypasses
+      // the native UIKit tab bar, which is outside Flutter's test hit-testing.
+      showBookDetailSheet(tester.element(shell), itemId);
+      await tapText(tester, 'Absorb');
 
-    if (find.text(book).evaluate().isEmpty) {
-      await tapText(tester, 'Library');
-    }
-    await tapText(tester, book);
-    await tapText(tester, 'Absorb');
+      final player = AudioPlayerService();
+      await until(
+        tester,
+        () => player.currentItemId == itemId && player.isPlaying,
+        'native audio starts',
+      );
+      final start = player.position;
+      await until(
+        tester,
+        () =>
+            player.isPlaying &&
+            player.position >= start + const Duration(seconds: 3),
+        'native playback advances by three seconds',
+      );
+      debugPrint(
+        '[NativeSmoke] Native playback advanced from $start to ${player.position}',
+      );
+      final advanced = player.position;
+      await tester.pump(const Duration(seconds: 10));
+      expect(player.isPlaying, isTrue);
+      expect(player.position, greaterThan(advanced));
+      await player.pause();
+      debugPrint('[NativeSmoke] Native playback survived ten more seconds');
 
-    final player = AudioPlayerService();
-    await until(tester, () => player.currentItemId == itemId && player.isPlaying, 'native audio starts');
-    final start = player.position;
-    await until(tester, () => player.isPlaying && player.position >= start + const Duration(seconds: 3),
-        'native playback advances by three seconds');
-    debugPrint('[NativeSmoke] Native playback advanced from $start to ${player.position}');
-    await tester.pump(const Duration(seconds: 10));
-    expect(player.position, greaterThan(start + const Duration(seconds: 3)));
-    await player.pause();
-    debugPrint('[NativeSmoke] Native playback survived ten more seconds');
-
-    await tapText(tester, 'Library');
-    await tapText(tester, book);
-    await tapText(tester, 'Read');
-    final first = await readLocation(tester);
-    tester.widget<EpubViewer>(find.byType(EpubViewer).first)
-        .epubController.display(cfi: 'chapter1.xhtml');
-    var saved = first.startCfi;
-    final move = Stopwatch()..start();
-    while (saved == first.startCfi && move.elapsed < const Duration(seconds: 30)) {
-      await tester.pump(const Duration(milliseconds: 500));
-      saved = (await readLocation(tester)).startCfi;
-    }
-    expect(saved, isNot(first.startCfi));
-    final sync = Stopwatch()..start();
-    while ((await readProgress())['ebookLocation'] != saved && sync.elapsed < const Duration(seconds: 35)) {
-      await tester.pump(const Duration(milliseconds: 500));
-    }
-    expect((await readProgress())['ebookLocation'], saved);
-    final viewer = find.byType(EpubViewer).first;
-    Navigator.of(tester.element(viewer)).pop();
-    await until(tester, () => viewer.evaluate().isEmpty, 'reader closes');
-    await tapText(tester, 'Read');
-    final resumed = await readLocation(tester);
-    expect(resumed.startCfi, saved);
-    debugPrint('[NativeSmoke] Native EPUB reopened at $saved');
-  });
+      showBookDetailSheet(tester.element(shell), epubId);
+      await tapText(tester, 'Read');
+      final first = await readLocation(tester);
+      tester
+          .widget<EpubViewer>(find.byType(EpubViewer).first)
+          .epubController
+          .display(cfi: 'chapter1.xhtml');
+      final saved = (await readLocation(
+        tester,
+        differentFrom: first.startCfi,
+      )).startCfi;
+      final sync = Stopwatch()..start();
+      while ((await readProgress())['ebookLocation'] != saved &&
+          sync.elapsed < const Duration(seconds: 35)) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect((await readProgress())['ebookLocation'], saved);
+      final viewer = find.byType(EpubViewer).first;
+      Navigator.of(tester.element(viewer)).pop();
+      await until(tester, () => viewer.evaluate().isEmpty, 'reader closes');
+      await tapText(tester, 'Read');
+      final resumed = await readLocation(tester, expected: saved);
+      expect(resumed.startCfi, saved);
+      debugPrint('[NativeSmoke] Native EPUB reopened at $saved');
+    },
+  );
 }
