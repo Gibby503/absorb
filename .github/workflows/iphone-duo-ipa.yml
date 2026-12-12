@@ -1,8 +1,8 @@
-name: Absorb Duo single-window launch check
+name: Absorb Duo iOS 27.2 launch comparison
 
 on:
   push:
-    branches: [iphone-duo-single-window-ci]
+    branches: [iphone-duo-single-window-27-2-ci]
 
 permissions:
   contents: read
@@ -10,11 +10,34 @@ permissions:
 jobs:
   build:
     if: github.repository == 'Gibby503/absorb'
+    name: iOS 27.2 Duo build ${{ matrix.build }}
     runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 320
+            source: 28ff1262ff2d27ff64e1a7c3d3cb55366bdfb73e
+            tree: 5ea34ed86bac46f844c495b23732091da18dbc9c
+            storyboard_window: 'true'
+            window_checkpoint: 'Window shown, key true'
+            render_checkpoint: 'Flutter first frame displayed'
+          - build: 321
+            source: 3cc305a3e17d95bab4637bcf8035b7d767b38078
+            tree: 62405232048deab98f4f69a0a060e5b13bb2189e
+            storyboard_window: 'false'
+            window_checkpoint: 'Window shown, key true, scene windows 1'
+            render_checkpoint: 'Flutter render callback, splash attached false, key true'
     timeout-minutes: 55
     env:
       HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
-      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
+      ABSORB_SOURCE_SHA: ${{ matrix.source }}
+      ABSORB_SOURCE_TREE: ${{ matrix.tree }}
+      ABSORB_BUILD: ${{ matrix.build }}
+      STORYBOARD_WINDOW: ${{ matrix.storyboard_window }}
+      WINDOW_CHECKPOINT: ${{ matrix.window_checkpoint }}
+      RENDER_CHECKPOINT: ${{ matrix.render_checkpoint }}
+      DUO_SIMULATOR_XCODE: /Applications/Xcode_27.2.app/Contents/Developer
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -38,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -50,7 +73,14 @@ jobs:
       - name: Find a real Duo simulator and pin the hinge tool
         run: |
           set -euo pipefail
-          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
+          export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
+          xcodebuild -version
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for d in json.load(sys.stdin)["devices"].get(sys.argv[1], []) if d["name"] == "iPhone Duo"), ""))' "$runtime")"
+          if [[ -z "$duo" ]]; then
+            duo="$(xcrun simctl create 'Absorb iPhone Duo' com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
+          fi
           echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
           git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
@@ -92,12 +122,13 @@ jobs:
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
           flutter pub get --enforce-lockfile
-          flutter build ios --simulator --debug --no-codesign --no-pub --build-number=321 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD" --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         timeout-minutes: 38
         run: |
           set -euo pipefail
+          export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
           xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
           xcrun simctl boot "$DUO_SIMULATOR"
           xcrun simctl bootstatus "$DUO_SIMULATOR" -b
@@ -126,9 +157,10 @@ jobs:
           for screen in fresh-inner-cold outer-cold unfolded-cold; do
             trace="launch-check/$screen-trace.txt"
             cat "$trace"
-            for event in 'App delegate entered' 'Flutter engine run returned true' 'Scene connected, storyboard window false' 'Scene became active' 'Window shown, key true, scene windows 1' 'Dart runApp' 'Dart framework frame' 'Flutter render callback, splash attached false, key true'; do
+            for event in 'App delegate entered' 'Flutter engine run returned true' "Scene connected, storyboard window $STORYBOARD_WINDOW" 'Scene became active' "$WINDOW_CHECKPOINT" 'Dart runApp' 'Dart framework frame' "$RENDER_CHECKPOINT"; do
               grep -qF "$event" "$trace"
             done
+            grep -qF "App delegate entered, iOS 27.2" "$trace"
             if [[ "$screen" == outer-cold ]]; then
               grep -qF 'Layout 466.000 × 678.000 pt, 1398.000 × 2034.000 px' "$trace"
             else
@@ -140,7 +172,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-321-single-window-trace
+          name: Absorb-Duo-ios27.2-build-${{ matrix.build }}-trace
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7
