@@ -57,17 +57,6 @@ jobs:
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
           test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
 
-      - name: Find an unfolded posture that gives iOS a landscape app scene
-        timeout-minutes: 12
-        run: |
-          set -euo pipefail
-          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
-          bash ../diagnostics/.github/scripts/select-duo-landscape.sh \
-            "$DUO_SIMULATOR" "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
-            ../diagnostics/.github/scripts/check-duo-displays.py
-          bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DUO_SIMULATOR" close
-          bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DUO_SIMULATOR" orient portrait
-
       - name: Build the reviewed app for arm64 simulators
         run: |
           set -euo pipefail
@@ -114,6 +103,7 @@ jobs:
             ../diagnostics/.github/scripts/check-duo-displays.py inner
 
       - name: Verify the sign-in UI replaced the splash on both displays
+        if: success() || failure()
         run: |
           set -euo pipefail
           xcrun swift ../diagnostics/.github/scripts/check-duo-sign-in.swift \

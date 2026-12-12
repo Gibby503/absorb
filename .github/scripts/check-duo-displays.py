@@ -16,6 +16,7 @@ assert active["active"] and not inactive["active"], posture
 assert active["backlight"] not in ("off", "unknown"), posture
 if expected == "inner":
     assert posture["angle"] >= 175, posture
+    assert active["rotation"] in ("rot90", "rot270"), posture
 else:
     assert posture["angle"] <= 5, posture
 print(active["id"])

@@ -6,7 +6,7 @@ app="$2"
 hinge_script="$3"
 pose_check="$4"
 first_screen="${5:-outer}"
-orientation_input="${DUO_ANGLE_INPUT:-default}"
+failures=0
 bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
 mkdir -p launch-check
 
@@ -21,9 +21,8 @@ hinge() { bash "$hinge_script" --device "$device" "$@"; }
 
 open_inner() {
   hinge sweep 0 180 2
-  if [[ "$orientation_input" != default ]]; then
-    hinge orient "$orientation_input"
-  fi
+  # The foldable's natural inner orientation differs from its cover. The
+  # device can report "portrait" while the opened app scene is landscape.
   sleep 3
 }
 
@@ -69,15 +68,17 @@ still_running() {
 xcrun simctl uninstall "$device" "$bundle" 2>/dev/null || true
 xcrun simctl install "$device" "$app"
 if [[ "$first_screen" == inner ]]; then
+  hinge close
+  hinge orient portrait
   open_inner
   capture fresh-inner-before inner
   started="$(date '+%Y-%m-%d %H:%M:%S')"
   launch
   sleep 35
   capture fresh-inner-cold inner
-  still_running fresh-inner-cold
-  verify_inner_scene fresh-inner-cold "$started" || printf 'Fresh inner scene was not landscape.\n' >&2
-  xcrun simctl terminate "$device" "$bundle"
+  still_running fresh-inner-cold || failures=1
+  verify_inner_scene fresh-inner-cold "$started" || failures=1
+  xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
 fi
 hinge sweep 180 0 1
 hinge orient portrait
@@ -91,7 +92,7 @@ open_inner
 sleep 5
 capture live-fold-transition inner
 still_running live-fold-transition
-verify_inner_scene live-fold-transition "$started" || printf 'Live inner scene was not landscape.\n' >&2
+verify_inner_scene live-fold-transition "$started" || failures=1
 
 xcrun simctl terminate "$device" "$bundle"
 capture unfolded-before-launch inner
@@ -99,5 +100,6 @@ started="$(date '+%Y-%m-%d %H:%M:%S')"
 launch
 sleep 35
 capture unfolded-cold inner
-still_running unfolded-cold
-verify_inner_scene unfolded-cold "$started"
+still_running unfolded-cold || failures=1
+verify_inner_scene unfolded-cold "$started" || failures=1
+exit "$failures"
