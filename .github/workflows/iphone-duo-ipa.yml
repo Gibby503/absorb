@@ -102,6 +102,7 @@ jobs:
           flutter pub get
 
       - name: Stream native audio and reopen the EPUB
+        timeout-minutes: 42
         run: |
           set -euo pipefail
           mkdir -p media-check

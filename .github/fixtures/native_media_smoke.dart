@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:absorb/main.dart' as app;
 import 'package:absorb/screens/app_shell.dart';
@@ -134,13 +135,22 @@ void main() {
     'Native playback and EPUB resume after ${restore ? 'backup restore' : 'clean sign-in'}',
     (tester) async {
       expect(Platform.isIOS, isTrue);
-      app.main([]);
+      final bindingErrorHandler = FlutterError.onError;
+      final dispatcherErrorHandler = PlatformDispatcher.instance.onError;
       final signIn = find.byType(LoginScreen);
-      await until(
-        tester,
-        () => signIn.evaluate().isNotEmpty,
-        'fresh sign-in form',
-      );
+      try {
+        app.main([]);
+        await until(
+          tester,
+          () => signIn.evaluate().isNotEmpty,
+          'fresh sign-in form',
+        );
+      } finally {
+        // Production records errors in its own log. Hand error reporting back
+        // to the integration binding before running assertions in the app.
+        FlutterError.onError = bindingErrorHandler;
+        PlatformDispatcher.instance.onError = dispatcherErrorHandler;
+      }
       if (restore) {
         final normalPicker = FilePicker.platform;
         FilePicker.platform = _BackupPicker();
@@ -187,6 +197,7 @@ void main() {
       // the native UIKit tab bar, which is outside Flutter's test hit-testing.
       showBookDetailSheet(tester.element(shell), itemId);
       await tapText(tester, 'Absorb');
+      debugPrint('[NativeSmoke] Tapped Absorb in the native book detail');
 
       final player = AudioPlayerService();
       await until(
@@ -237,5 +248,6 @@ void main() {
       expect(resumed.startCfi, saved);
       debugPrint('[NativeSmoke] Native EPUB reopened at $saved');
     },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 }
