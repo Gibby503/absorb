@@ -106,7 +106,9 @@ class TvPairLink {
   const TvPairLink(this.address, this.key);
 
   static bool isTvLink(Uri uri) =>
-      uri.scheme.toLowerCase() == 'absorb' && uri.host.toLowerCase() == host;
+      (uri.scheme.toLowerCase() == 'absorb' ||
+          uri.scheme.toLowerCase() == 'absorbduo') &&
+      uri.host.toLowerCase() == host;
 
   static TvPairLink? parse(Uri uri) {
     if (!isTvLink(uri)) return null;

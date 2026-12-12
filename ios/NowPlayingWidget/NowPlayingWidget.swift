@@ -6,13 +6,13 @@ import AVFAudio
 import CoreImage
 import ImageIO
 
-private let appGroup = "group.com.barnabas.absorb"
+private let appGroup = "group.com.gibby503.absorbduo"
 
 // Deep-link URL used only by the play button when no session is loaded, so
 // the app launches and can cold-resume the last-played item. Must use the
-// registered URL scheme (audiobookshelf://) and include ?homeWidget so the
+// registered URL scheme (absorbduo://) and include ?homeWidget so the
 // home_widget Flutter plugin intercepts the URL on launch.
-private let playPauseURL = URL(string: "audiobookshelf://widget/play_pause?homeWidget")!
+private let playPauseURL = URL(string: "absorbduo://widget/play_pause?homeWidget")!
 
 // Intents (AbsorbPlayPauseIntent / AbsorbSkipBackIntent /
 // AbsorbSkipForwardIntent) live in the AbsorbPlayerCore Swift package so
@@ -965,7 +965,7 @@ struct ArtNowPlayingWidget: Widget {
 
 // MARK: - Stats Widget
 
-private let statsURL = URL(string: "audiobookshelf://widget/stats?homeWidget")!
+private let statsURL = URL(string: "absorbduo://widget/stats?homeWidget")!
 
 struct StatsEntry: TimelineEntry {
     let date: Date

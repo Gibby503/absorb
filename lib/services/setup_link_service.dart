@@ -45,7 +45,9 @@ class SetupLinkService {
   static const _maxEncodedLength = 16000;
 
   static bool isSetupLink(Uri uri) =>
-      uri.scheme.toLowerCase() == scheme && uri.host.toLowerCase() == host;
+      (uri.scheme.toLowerCase() == scheme ||
+          uri.scheme.toLowerCase() == 'absorbduo') &&
+      uri.host.toLowerCase() == host;
 
   static Uri createLink(Map<String, dynamic> payload) {
     parsePayload(payload);

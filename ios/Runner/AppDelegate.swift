@@ -28,7 +28,7 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
   private var workTasks = Set<Int>()
   // New podcast episodes and release-day books, checked when iOS gives the
   // app background refresh time. Listed in Info.plist.
-  private let episodeCheckTaskId = "com.barnabas.absorb.episodeNotifCheck"
+  private let episodeCheckTaskId = "com.gibby503.absorbduo.episodeNotifCheck"
   private let episodeCheckMinutesKey = "absorb_episode_check_minutes"
   private let volumeKeyWatcher = VolumeKeyWatcher()
 
@@ -362,10 +362,10 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     let observer = Unmanaged.passUnretained(self).toOpaque()
 
     let names = [
-      "com.barnabas.absorb.widget.playPause",
-      "com.barnabas.absorb.widget.skipBack",
-      "com.barnabas.absorb.widget.skipForward",
-      "com.barnabas.absorb.host.takeover",
+      "com.gibby503.absorbduo.widget.playPause",
+      "com.gibby503.absorbduo.widget.skipBack",
+      "com.gibby503.absorbduo.widget.skipForward",
+      "com.gibby503.absorbduo.host.takeover",
     ]
     for name in names {
       CFNotificationCenterAddObserver(
@@ -380,7 +380,7 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
           // stop this process's engine so two streams can't overlap (#285).
           // Ownership is arbitrated by pid: the owner reads its own pid back
           // and ignores its own broadcast.
-          if rawName == "com.barnabas.absorb.host.takeover" {
+          if rawName == "com.gibby503.absorbduo.host.takeover" {
             DispatchQueue.main.async {
               if absorbAudioOwnerPid() == Int(getpid()) { return }
               if UIApplication.shared.applicationState == .active { return }
@@ -392,9 +392,9 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
 
           let action: String
           switch rawName {
-          case "com.barnabas.absorb.widget.playPause":   action = "playPause"
-          case "com.barnabas.absorb.widget.skipBack":    action = "skipBack"
-          case "com.barnabas.absorb.widget.skipForward": action = "skipForward"
+          case "com.gibby503.absorbduo.widget.playPause":   action = "playPause"
+          case "com.gibby503.absorbduo.widget.skipBack":    action = "skipBack"
+          case "com.gibby503.absorbduo.widget.skipForward": action = "skipForward"
           default: return
           }
           // Every live process receives this broadcast, so exactly one may
@@ -451,7 +451,7 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
         }
       }
     }
-    postAbsorbDarwinNotification("com.barnabas.absorb.host.takeover")
+    postAbsorbDarwinNotification("com.gibby503.absorbduo.host.takeover")
   }
 
   private func registerPlatformChannels() {
@@ -737,7 +737,7 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
         }
         result(true)
       case "getGroupContainerPath":
-        if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.barnabas.absorb") {
+        if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.gibby503.absorbduo") {
           NSLog("[WidgetDebug] getGroupContainerPath resolved: %@", url.path)
           result(url.path)
         } else {
