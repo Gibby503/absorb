@@ -46,8 +46,12 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     // Start the shared Flutter engine (used by both phone scene and CarPlay scene)
-    flutterEngine.run()
+    DuoLaunchTrace.shared.start()
+    let startedEngine = flutterEngine.run()
+    DuoLaunchTrace.shared.record("Flutter engine run returned \(startedEngine)")
+    DuoLaunchTrace.shared.attachDart(to: flutterEngine.binaryMessenger)
     GeneratedPluginRegistrant.register(with: flutterEngine)
+    DuoLaunchTrace.shared.record("Plugins registered")
 
     // Register for remote control events so lock screen / Control Center
     // media controls appear. The audio_service plugin activates
@@ -155,7 +159,9 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     // Must be registered before launch finishes, or iOS drops the task.
     registerEpisodeCheckTask()
 
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    DuoLaunchTrace.shared.record("App delegate completed")
+    return launched
   }
 
   /// Siri's "Play <book> on Absorb" runs here in the app process (in-app
@@ -738,9 +744,11 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
         result(true)
       case "getGroupContainerPath":
         if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.gibby503.absorbduo") {
+          DuoLaunchTrace.shared.record("Widget app group available")
           NSLog("[WidgetDebug] getGroupContainerPath resolved: %@", url.path)
           result(url.path)
         } else {
+          DuoLaunchTrace.shared.record("Widget app group unavailable")
           NSLog("[WidgetDebug] getGroupContainerPath: containerURL returned nil - app group entitlement missing or misconfigured")
           result(nil)
         }
