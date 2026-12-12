@@ -293,8 +293,8 @@ void main() {
           await tester.pump(const Duration(milliseconds: 500));
         }
         expect((await readProgress())['ebookLocation'], saved);
-        final viewer = find.byType(EpubViewer).first;
-        Navigator.of(tester.element(viewer)).pop();
+        final viewer = find.byType(EpubViewer);
+        Navigator.of(tester.element(viewer.first)).pop();
         await until(tester, () => viewer.evaluate().isEmpty, 'reader closes');
         await tapText(tester, 'Read');
         final resumed = await readLocation(tester, expected: saved);
