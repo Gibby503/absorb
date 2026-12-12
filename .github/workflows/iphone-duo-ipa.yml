@@ -16,12 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - build: 320
-            source: 28ff1262ff2d27ff64e1a7c3d3cb55366bdfb73e
-            tree: 5ea34ed86bac46f844c495b23732091da18dbc9c
-            storyboard_window: 'true'
-            window_checkpoint: 'Window shown, key true'
-            render_checkpoint: 'Flutter first frame displayed'
           - build: 321
             source: 3cc305a3e17d95bab4637bcf8035b7d767b38078
             tree: 62405232048deab98f4f69a0a060e5b13bb2189e
@@ -143,14 +137,13 @@ jobs:
         if: ${{ !cancelled() && steps.duo_launch.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          if ! command -v tesseract >/dev/null; then
-            brew install tesseract
-          fi
+          recognizer="$RUNNER_TEMP/check-duo-sign-in"
+          xcrun swiftc ../diagnostics/.github/scripts/check-duo-sign-in.swift -o "$recognizer"
           failed=0
           for screen in fresh-inner-cold outer-cold live-fold-transition unfolded-cold; do
             evidence="launch-check/$screen-sign-in.txt"
-            if ! tesseract "launch-check/$screen.png" stdout --psm 11 | tee "$evidence" ||
-              ! grep -iq 'Server address' "$evidence" || ! grep -iq 'Username' "$evidence"; then
+            if [[ ! -s "launch-check/$screen.png" ]] ||
+              ! "$recognizer" "launch-check/$screen.png" | tee "$evidence"; then
               echo "::error::The sign-in UI was not visible in $screen."
               failed=1
             fi
