@@ -76,7 +76,8 @@ jobs:
           export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
           xcodebuild -version
           test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          # CoreSimulator publishes a separate 27.2 runtime for model iPhone19,4.
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
           duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for d in json.load(sys.stdin)["devices"].get(sys.argv[1], []) if d["name"] == "iPhone Duo"), ""))' "$runtime")"
           if [[ -z "$duo" ]]; then
             duo="$(xcrun simctl create 'Absorb iPhone Duo' com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
@@ -125,6 +126,7 @@ jobs:
           flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD" --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
+        id: duo_launch
         timeout-minutes: 38
         run: |
           set -euo pipefail
@@ -138,18 +140,22 @@ jobs:
             ../diagnostics/.github/scripts/check-duo-displays.py inner
 
       - name: Verify the sign-in UI replaced the splash on both displays
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.duo_launch.outcome != 'skipped' }}
         run: |
           set -euo pipefail
           if ! command -v tesseract >/dev/null; then
             brew install tesseract
           fi
+          failed=0
           for screen in fresh-inner-cold outer-cold live-fold-transition unfolded-cold; do
             evidence="launch-check/$screen-sign-in.txt"
-            tesseract "launch-check/$screen.png" stdout --psm 11 | tee "$evidence"
-            grep -iq 'Server address' "$evidence"
-            grep -iq 'Username' "$evidence"
+            if ! tesseract "launch-check/$screen.png" stdout --psm 11 | tee "$evidence" ||
+              ! grep -iq 'Server address' "$evidence" || ! grep -iq 'Username' "$evidence"; then
+              echo "::error::The sign-in UI was not visible in $screen."
+              failed=1
+            fi
           done
+          exit "$failed"
 
       - name: Check native and Dart diagnostic checkpoints
         run: |
