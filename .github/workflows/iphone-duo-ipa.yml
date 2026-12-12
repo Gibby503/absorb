@@ -106,7 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p media-check
-          python3 ../diagnostics/.github/fixtures/audiobookshelf.py > media-check/audiobookshelf.log 2>&1 &
+          python3 -u ../diagnostics/.github/fixtures/audiobookshelf.py > media-check/audiobookshelf.log 2>&1 &
           fixture_pid=$!
           capture() {
             kill "$fixture_pid" 2>/dev/null || true
@@ -119,11 +119,21 @@ jobs:
             done
           }
           trap capture EXIT
-          for attempt in 1 2 3 4 5; do
-            if curl -fsS http://127.0.0.1:8765/ping; then break; fi
-            sleep 1
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --max-time 2 http://127.0.0.1:8765/ping > media-check/fixture-health.json; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi
+            sleep 2
           done
-          curl -fsS http://127.0.0.1:8765/ping
+          if [[ "$ready" != true ]]; then
+            cat media-check/audiobookshelf.log >&2
+            echo "The synthetic server did not become ready." >&2
+            exit 1
+          fi
+          cat media-check/fixture-health.json
           xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
           flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
