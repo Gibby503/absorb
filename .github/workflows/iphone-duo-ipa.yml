@@ -1,8 +1,8 @@
-name: Absorb Duo unfolded launch check
+name: Absorb Duo unfolded launch check on iOS 27.2
 
 on:
   push:
-    branches: [iphone-duo-folded-launch-check]
+    branches: [iphone-duo-folded-27-2-check]
 
 permissions:
   contents: read
@@ -34,6 +34,19 @@ jobs:
           path: source
           persist-credentials: false
 
+      - name: Create and boot an actual iPhone Duo on iOS 27.2
+        run: |
+          set -euo pipefail
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          type="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; print(next(d["identifier"] for d in json.load(sys.stdin)["devicetypes"] if d["name"] == "iPhone Duo"))')"
+          echo "Creating $type on $runtime"
+          duo="$(xcrun simctl create 'iPhone Duo' "$type" "$runtime")"
+          echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
+          xcrun simctl boot "$duo"
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
+          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+
       - name: Verify source and install Flutter
         run: |
           set -euo pipefail
@@ -46,16 +59,6 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-
-      - name: Boot a real Duo simulator and pin the hinge tool
-        run: |
-          set -euo pipefail
-          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
-          echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
-          xcrun simctl boot "$duo"
-          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
-          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
-          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
 
       - name: Build the reviewed app for arm64 simulators
         run: |
@@ -114,7 +117,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-317-landscape-evidence
+          name: Absorb-Duo-317-landscape-evidence-ios27.2
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7
