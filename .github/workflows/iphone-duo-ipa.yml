@@ -36,7 +36,7 @@ jobs:
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Build the reviewed app for the iPhone Duo simulator
+      - name: Build the reviewed app for arm64 simulators
         run: |
           set -euo pipefail
           # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
@@ -55,6 +55,8 @@ jobs:
               installer.pods_project.targets.flat_map(&:build_configurations)
             configurations.each do |configuration|
               settings = configuration.build_settings
+              # The Whisper pod vendors the Apple ARM backend and excludes x86 sources.
+              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
               current = settings['IPHONEOS_DEPLOYMENT_TARGET']
               if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
                 settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
@@ -63,44 +65,73 @@ jobs:
           end"""
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
-          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
-          echo "DUO_SIMULATOR=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
+          for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
+            printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
+          done
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/launch-devices.json"
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          from pathlib import Path
+
+          devices = json.loads((Path(os.environ["RUNNER_TEMP"]) / "launch-devices.json").read_text())["devices"]
+          runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
+          duo = next(device for device in devices[runtime] if device["name"] == "iPhone Duo")
+          phones = [device for device in devices[runtime] if device["name"].startswith("iPhone ") and device["name"] != "iPhone Duo"]
+          phone = next((device for device in phones if device["name"] == "iPhone 18 Pro"), phones[0])
+          for label, device in (("WIDE", duo), ("NARROW", phone)):
+              print(f"{label}_SIMULATOR={device['udid']}")
+              print(f"{label}_MODEL={device['name']}")
+          PY
           flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign --no-pub
 
-      - name: Launch the app twice and leave it idle
+      - name: Cold launch twice per simulator and leave each attempt idle
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mkdir -p launch-check
-          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
           app=build/ios/iphonesimulator/Runner.app
           bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
-          xcrun simctl install "$DUO_SIMULATOR" "$app"
-          record_logs() {
-            xcrun simctl spawn "$DUO_SIMULATOR" log show --style compact --last 2m \
-              --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.barnabas.absorb")' \
-              > launch-check/simulator.log 2>&1 || true
-          }
-          trap record_logs EXIT
-          for attempt in 1 2; do
-            launched="$(xcrun simctl launch --terminate-running-process "$DUO_SIMULATOR" "$bundle")"
-            echo "$launched"
-            pid="${launched##*: }"
-            [[ "$pid" =~ ^[0-9]+$ ]]
-            elapsed=0
-            for delay in 3 3 6 13; do
-              sleep "$delay"
-              elapsed=$((elapsed + delay))
-              if ! kill -0 "$pid" 2>/dev/null; then
-                echo "Attempt $attempt exited before the ${elapsed}-second check."
-                xcrun simctl io "$DUO_SIMULATOR" screenshot "launch-check/exit-$attempt.png" || true
-                exit 1
-              fi
-              echo "Attempt $attempt alive at ${elapsed}s."
+          xcrun lipo -info "$app/Runner"
+          check_surface() (
+            set -e
+            label="$1"
+            device="$2"
+            echo "$label simulator: $3"
+            xcrun simctl boot "$device"
+            trap 'xcrun simctl spawn "$device" log show --style compact --last 3m --predicate "process == \"Runner\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"$bundle\")" > "launch-check/$label-simulator.log" 2>&1 || true; xcrun simctl shutdown "$device" || true' EXIT
+            xcrun simctl bootstatus "$device" -b
+            xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+            xcrun simctl install "$device" "$app"
+            for attempt in 1 2; do
+              launched="$(xcrun simctl launch --terminate-running-process "$device" "$bundle")"
+              echo "$label attempt $attempt: $launched"
+              pid="${launched##*: }"
+              [[ "$pid" =~ ^[0-9]+$ ]]
+              elapsed=0
+              for delay in 3 3 6 13; do
+                sleep "$delay"
+                elapsed=$((elapsed + delay))
+                if ! kill -0 "$pid" 2>/dev/null; then
+                  echo "$label attempt $attempt exited before the ${elapsed}-second check."
+                  xcrun simctl io "$device" screenshot "launch-check/$label-exit-$attempt.png" || true
+                  exit 1
+                fi
+                echo "$label attempt $attempt alive at ${elapsed}s."
+              done
+              screenshot="launch-check/$label-idle-$attempt.png"
+              xcrun simctl io "$device" screenshot "$screenshot"
+              sips -g pixelWidth -g pixelHeight "$screenshot"
             done
-            xcrun simctl io "$DUO_SIMULATOR" screenshot "launch-check/idle-$attempt.png"
-          done
+          )
+          status=0
+          # Use separate subshells so each surface is checked even if another fails.
+          check_surface narrow "$NARROW_SIMULATOR" "$NARROW_MODEL" &
+          narrow=$!
+          wait "$narrow" || status=1
+          check_surface wide "$WIDE_SIMULATOR" "$WIDE_MODEL" &
+          wide=$!
+          wait "$wide" || status=1
+          exit "$status"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
