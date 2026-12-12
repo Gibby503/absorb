@@ -1,0 +1,38 @@
+name: Check the iOS 27.2 Duo profile
+
+on:
+  push:
+    branches: [iphone-duo-27-2-profile-check]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'Gibby503/absorb'
+    runs-on: xcode-27
+    timeout-minutes: 8
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: List Duo device types, simulator runtimes and available Duo devices
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list -j | python3 -c '
+          import json
+          import sys
+          data = json.load(sys.stdin)
+          for device_type in data["devicetypes"]:
+              if "duo" in device_type["name"].lower():
+                  print("Duo type:", json.dumps(device_type))
+          for runtime in data["runtimes"]:
+              identifier = runtime["identifier"]
+              if ".iOS-27-" not in identifier:
+                  continue
+              compatibles = [t for t in runtime.get("supportedDeviceTypes", []) if "duo" in t["name"].lower()]
+              devices = [d for d in data["devices"].get(identifier, []) if "duo" in d["name"].lower()]
+              print("Runtime:", identifier, runtime["version"], runtime["isAvailable"], runtime.get("availabilityError", ""))
+              print("Duo compatibility:", json.dumps(compatibles))
+              print("Installed Duo devices:", json.dumps([dict(name=d["name"], state=d["state"], available=d["isAvailable"]) for d in devices]))
+          '
