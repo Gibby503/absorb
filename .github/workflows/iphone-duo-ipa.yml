@@ -13,7 +13,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: 36c520f43a88de59bd47601114467e81c5dfa67b
+      ABSORB_SOURCE_SHA: 35343dff10637cb9eb8e1217c53949f8548f8ebc
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 8b11c0a7baaab5c1e2047323d89609b77980d6eb
+          test "$(git rev-parse 'HEAD^{tree}')" = bec0492db261baf09eb8c56d54d9101ba4c18c9c
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -64,7 +64,7 @@ jobs:
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub --build-number=318
+          flutter build ios --release --no-codesign --no-pub --build-number=319
 
       - name: Verify device app and package IPA
         run: |
@@ -79,7 +79,7 @@ jobs:
           minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
           sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
           platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
-          test "$build" = 318
+          test "$build" = 319
           test "$bundle" = com.gibby503.absorbduo
           test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "Absorb Duo"
