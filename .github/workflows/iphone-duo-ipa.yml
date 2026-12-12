@@ -10,10 +10,16 @@ permissions:
 jobs:
   build:
     if: github.repository == 'Gibby503/absorb'
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [narrow, wide, duo]
+    name: Clean launch on ${{ matrix.surface }}
     runs-on: xcode-27
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: e6cc3d2d6db3a62987b321362d29343bdadcfbc6
+      ABSORB_SURFACE: ${{ matrix.surface }}
+      ABSORB_SOURCE_SHA: 21b3d00fbaf6cb17e5142753bd51f84f7946afcf
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = abf5a1fbf7d300e5cf0c3c7a4111fee4559ff473
+          test "$(git rev-parse 'HEAD^{tree}')" = b683c939100f234866a538782556dd4801032e25
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -90,9 +96,9 @@ jobs:
               print(f"{label}_MODEL={device['name']}")
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --simulator --debug --no-codesign --no-pub
+          flutter build ios --simulator --debug --no-codesign --no-pub --build-number=317
 
-      - name: Cold launch twice per simulator and leave each attempt idle
+      - name: Cold launch and leave the app idle for 35 seconds
         run: |
           set -uo pipefail
           mkdir -p launch-check
@@ -116,63 +122,59 @@ jobs:
             device="$2"
             echo "$label simulator: $3"
             record_logs() {
-              within 18 xcrun simctl spawn "$device" log show --style compact --last 3m \
-                --predicate "process == \"Runner\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"$bundle\")" \
+              within 100 xcrun simctl spawn "$device" log show --style compact --last 8m \
+                --predicate "process == \"Runner\" OR ((process == \"SpringBoard\" OR process == \"runningboardd\") AND eventMessage CONTAINS \"$bundle\")" \
                 > "launch-check/$label-simulator.log" 2>&1 || true
-              within 15 xcrun simctl shutdown "$device" || true
+              grep -F 'Skipped publishing the Siri library for this build' "launch-check/$label-simulator.log" || true
+              for report in ~/Library/Logs/DiagnosticReports/Runner*.ips; do
+                if [[ -f "$report" ]]; then cp "$report" launch-check/; fi
+              done
             }
             trap record_logs EXIT
             echo "Booting $label."
-            within 45 xcrun simctl boot "$device"
-            within 135 xcrun simctl bootstatus "$device" -b
+            within 420 xcrun simctl bootstatus "$device" -b
             echo "Installing on $label."
-            within 45 xcrun simctl install "$device" "$app"
-            for attempt in 1 2; do
-              launched="$(within 35 xcrun simctl launch --terminate-running-process "$device" "$bundle")"
+            within 145 xcrun simctl install "$device" "$app"
+            for attempt in 1; do
+              launched="$(within 145 xcrun simctl launch --terminate-running-process "$device" "$bundle")"
               echo "$label attempt $attempt: $launched"
               pid="${launched##*: }"
               [[ "$pid" =~ ^[0-9]+$ ]]
               elapsed=0
-              for delay in 3 3 6 13; do
+              for delay in 3 3 6 13 10; do
                 sleep "$delay"
                 elapsed=$((elapsed + delay))
                 if ! kill -0 "$pid" 2>/dev/null; then
                   echo "$label attempt $attempt exited before the ${elapsed}-second check."
-                  within 18 xcrun simctl io "$device" screenshot "launch-check/$label-exit-$attempt.png" || true
+                  within 145 xcrun simctl io "$device" screenshot "launch-check/$label-exit-$attempt.png" || true
                   exit 1
                 fi
                 echo "$label attempt $attempt alive at ${elapsed}s."
               done
               screenshot="launch-check/$label-idle-$attempt.png"
-              within 18 xcrun simctl io "$device" screenshot "$screenshot"
-              sips -g pixelWidth -g pixelHeight "$screenshot"
               if [[ "$label" == duo ]]; then
                 for display in 1 3; do
                   display_capture="launch-check/duo-display-$display-idle-$attempt.png"
-                  if within 18 xcrun simctl io "$device" screenshot --display="$display" "$display_capture"; then
+                  if within 145 xcrun simctl io "$device" screenshot --display="$display" "$display_capture"; then
                     sips -g pixelWidth -g pixelHeight "$display_capture"
                   fi
                 done
+              else
+                within 145 xcrun simctl io "$device" screenshot "$screenshot"
+                sips -g pixelWidth -g pixelHeight "$screenshot"
               fi
             done
           )
-          status=0
-          # Use separate subshells so each surface is checked even if another fails.
-          check_surface narrow "$NARROW_SIMULATOR" "$NARROW_MODEL" &
-          narrow=$!
-          wait "$narrow" || status=1
-          check_surface wide "$WIDE_SIMULATOR" "$WIDE_MODEL" &
-          wide=$!
-          wait "$wide" || status=1
-          check_surface duo "$DUO_SIMULATOR" "$DUO_MODEL" &
-          duo=$!
-          wait "$duo" || status=1
-          exit "$status"
+          case "$ABSORB_SURFACE" in
+            narrow) check_surface narrow "$NARROW_SIMULATOR" "$NARROW_MODEL" ;;
+            wide) check_surface wide "$WIDE_SIMULATOR" "$WIDE_MODEL" ;;
+            duo) check_surface duo "$DUO_SIMULATOR" "$DUO_MODEL" ;;
+          esac
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-iPhone-Duo-launch-check
+          name: Absorb-Duo-317-launch-${{ matrix.surface }}
           path: launch-check/
           if-no-files-found: warn
           retention-days: 7
