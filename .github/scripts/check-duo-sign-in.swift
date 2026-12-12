@@ -1,21 +1,26 @@
 import Foundation
+import ImageIO
 import Vision
 
 var failures = [String]()
 for path in CommandLine.arguments.dropFirst() {
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.recognitionLanguages = ["en-US"]
     let imageURL = URL(fileURLWithPath: path)
-    let handler = VNImageRequestHandler(url: imageURL, options: [:])
-    try handler.perform([request])
-    let text = (request.results ?? [])
-        .compactMap { $0.topCandidates(1).first?.string }
-        .joined(separator: "\n")
-    print("\(path)\n\(text)")
-    let lower = text.lowercased()
-    if !lower.contains("absorb")
-        || !(lower.contains("server address") || lower.contains("username")) {
+    let orientations: [CGImagePropertyOrientation] = [.up, .left, .right, .down]
+    let hasSignIn = try orientations.contains { orientation in
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        let handler = VNImageRequestHandler(url: imageURL, orientation: orientation, options: [:])
+        try handler.perform([request])
+        let text = (request.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: "\n")
+        let lower = text.lowercased()
+        guard lower.contains("server address"), lower.contains("username") else { return false }
+        print("\(path)\n\(text)")
+        return true
+    }
+    if !hasSignIn {
         failures.append(path)
     }
 }

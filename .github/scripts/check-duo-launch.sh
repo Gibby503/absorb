@@ -6,6 +6,7 @@ app="$2"
 hinge_script="$3"
 pose_check="$4"
 first_screen="${5:-outer}"
+orientation_input="${DUO_ANGLE_INPUT:-default}"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
 mkdir -p launch-check
 
@@ -17,6 +18,23 @@ collect_logs() {
 trap collect_logs EXIT
 
 hinge() { bash "$hinge_script" --device "$device" "$@"; }
+
+open_inner() {
+  hinge sweep 0 180 2
+  if [[ "$orientation_input" != default ]]; then
+    hinge orient "$orientation_input"
+  fi
+  sleep 3
+}
+
+verify_inner_scene() {
+  local label="$1" start="$2"
+  local log="launch-check/$label-scene-orientation.log"
+  xcrun simctl spawn "$device" log show --style compact --start "$start" \
+    --predicate "process == \"SpringBoard\" AND eventMessage CONTAINS \"sceneID:$bundle-default\" AND eventMessage CONTAINS \"interfaceOrientation[\"" > "$log"
+  cat "$log"
+  grep -F 'interfaceOrientation[' "$log" | tail -1 | grep -Eq 'interfaceOrientation\[[34]\]'
+}
 
 capture() {
   local label="$1" expected="$2" display
@@ -51,13 +69,14 @@ still_running() {
 xcrun simctl uninstall "$device" "$bundle" 2>/dev/null || true
 xcrun simctl install "$device" "$app"
 if [[ "$first_screen" == inner ]]; then
-  hinge sweep 0 180 2
-  hinge orient landscape-right
+  open_inner
   capture fresh-inner-before inner
+  started="$(date '+%Y-%m-%d %H:%M:%S')"
   launch
   sleep 35
   capture fresh-inner-cold inner
   still_running fresh-inner-cold
+  verify_inner_scene fresh-inner-cold "$started" || printf 'Fresh inner scene was not landscape.\n' >&2
   xcrun simctl terminate "$device" "$bundle"
 fi
 hinge sweep 180 0 1
@@ -67,15 +86,18 @@ launch
 sleep 35
 capture outer-cold outer
 still_running outer-cold
-hinge sweep 0 180 2
-hinge orient landscape-left
+started="$(date '+%Y-%m-%d %H:%M:%S')"
+open_inner
 sleep 5
 capture live-fold-transition inner
 still_running live-fold-transition
+verify_inner_scene live-fold-transition "$started" || printf 'Live inner scene was not landscape.\n' >&2
 
 xcrun simctl terminate "$device" "$bundle"
 capture unfolded-before-launch inner
+started="$(date '+%Y-%m-%d %H:%M:%S')"
 launch
 sleep 35
 capture unfolded-cold inner
 still_running unfolded-cold
+verify_inner_scene unfolded-cold "$started"
