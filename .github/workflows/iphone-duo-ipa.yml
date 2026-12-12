@@ -50,12 +50,33 @@ jobs:
       - name: Boot a real Duo simulator and pin the hinge tool
         run: |
           set -euo pipefail
-          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
+          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] if d["name"] == "iPhone Duo"))')"
           echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
           xcrun simctl boot "$duo"
           git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
           test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+
+      - name: Verify headless hinge and active displays before building
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
+          hinge="$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge"
+          checker=../diagnostics/.github/scripts/check-duo-displays.py
+          mkdir -p launch-check
+          for screen in outer inner; do
+            if [[ "$screen" == outer ]]; then
+              bash "$hinge" --device "$DUO_SIMULATOR" close
+              bash "$hinge" --device "$DUO_SIMULATOR" orient portrait
+            else
+              bash "$hinge" --device "$DUO_SIMULATOR" open
+              bash "$hinge" --device "$DUO_SIMULATOR" orient landscape-right
+            fi
+            sleep 5
+            pose="launch-check/preflight-$screen.json"
+            bash "$hinge" --device "$DUO_SIMULATOR" posture --json | tee "$pose"
+            python3 "$checker" "$pose" "$screen"
+          done
 
       - name: Build the reviewed app for arm64 simulators
         run: |
@@ -92,7 +113,7 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign --no-pub --build-number=317
 
-      - name: Cold launch closed, unfold while open, then cold launch unfolded
+      - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         timeout-minutes: 38
         run: |
           set -euo pipefail
@@ -100,12 +121,20 @@ jobs:
           bash ../diagnostics/.github/scripts/check-duo-launch.sh \
             "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
             "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
-            ../diagnostics/.github/scripts/check-duo-displays.py
+            ../diagnostics/.github/scripts/check-duo-displays.py inner
+
+      - name: Verify the sign-in UI replaced the splash on both displays
+        run: |
+          set -euo pipefail
+          xcrun swift ../diagnostics/.github/scripts/check-duo-sign-in.swift \
+            launch-check/fresh-inner-cold.png launch-check/outer-cold.png \
+            launch-check/live-fold-transition.png launch-check/unfolded-cold.png \
+            | tee launch-check/sign-in-recognition.txt
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-317-fold-evidence
+          name: Absorb-Duo-317-fold-evidence-ios27.2
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7

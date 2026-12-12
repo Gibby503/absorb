@@ -5,6 +5,7 @@ device="$1"
 app="$2"
 hinge_script="$3"
 pose_check="$4"
+first_screen="${5:-outer}"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
 mkdir -p launch-check
 
@@ -47,7 +48,18 @@ still_running() {
   fi
 }
 
+xcrun simctl uninstall "$device" "$bundle" 2>/dev/null || true
 xcrun simctl install "$device" "$app"
+if [[ "$first_screen" == inner ]]; then
+  hinge sweep 0 180 2
+  hinge orient landscape-right
+  capture fresh-inner-before inner
+  launch
+  sleep 35
+  capture fresh-inner-cold inner
+  still_running fresh-inner-cold
+  xcrun simctl terminate "$device" "$bundle"
+fi
 hinge sweep 180 0 1
 hinge orient portrait
 capture outer-before outer
