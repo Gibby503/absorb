@@ -1,8 +1,8 @@
-name: iPhone Duo unsigned IPA
+name: iPhone Duo clean launch check
 
 on:
   push:
-    branches: [iphone-duo-ipa]
+    branches: [iphone-duo-launch-check]
 
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Build unsigned iPhone app
+      - name: Build the reviewed app for the iPhone Duo simulator
         run: |
           set -euo pipefail
           # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
@@ -63,49 +63,49 @@ jobs:
           end"""
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
+          echo "DUO_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub
+          flutter build ios --simulator --debug --no-codesign --no-pub
 
-      - name: Verify device app and package IPA
+      - name: Launch the app twice and leave it idle
         run: |
           set -euo pipefail
-          app=build/ios/iphoneos/Runner.app
-          plist="$app/Info.plist"
-          plutil -lint "$plist"
-          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
-          bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
-          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
-          build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
-          minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
-          sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
-          platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
-          test "$sdk" = iphoneos27.1
-          test "$platform" = iPhoneOS
-          test "$(xcrun lipo -archs "$app/$executable")" = arm64
-          xcrun vtool -arch arm64 -show-build "$app/$executable" | tee "$RUNNER_TEMP/absorb-macho.txt"
-          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/absorb-macho.txt"
-          test -z "$(find "$app" -name embedded.mobileprovision -print -quit)"
-
-          dist="$PWD/dist"
-          stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
-          mkdir -p "$dist" "$stage/Payload"
-          ditto "$app" "$stage/Payload/Runner.app"
-          ipa="Absorb-iPhone-Duo-$version-$build.ipa"
-          (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
-          unzip -tq "$dist/$ipa"
-          unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
-          (cd "$dist" && shasum -a 256 "$ipa" | tee "$ipa.sha256")
-          {
-            printf 'Source commit: %s\nBundle: %s\nVersion: %s (%s)\n' "$ABSORB_SOURCE_SHA" "$bundle" "$version" "$build"
-            printf 'Platform: %s arm64\nSDK: %s\nMinimum iOS: %s\n' "$platform" "$sdk" "$minimum_os"
-            printf 'Bytes: %s\n' "$(stat -f %z "$dist/$ipa")"
-            xcodebuild -version
-          } | tee "$dist/build-info.txt"
+          mkdir -p launch-check
+          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
+          app=build/ios/iphonesimulator/Runner.app
+          bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
+          xcrun simctl install "$DUO_SIMULATOR" "$app"
+          record_logs() {
+            xcrun simctl spawn "$DUO_SIMULATOR" log show --style compact --last 2m \
+              --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.barnabas.absorb")' \
+              > launch-check/simulator.log 2>&1 || true
+          }
+          trap record_logs EXIT
+          for attempt in 1 2; do
+            launched="$(xcrun simctl launch --terminate-running-process "$DUO_SIMULATOR" "$bundle")"
+            echo "$launched"
+            pid="${launched##*: }"
+            [[ "$pid" =~ ^[0-9]+$ ]]
+            elapsed=0
+            for delay in 3 3 6 13; do
+              sleep "$delay"
+              elapsed=$((elapsed + delay))
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Attempt $attempt exited before the ${elapsed}-second check."
+                xcrun simctl io "$DUO_SIMULATOR" screenshot "launch-check/exit-$attempt.png" || true
+                exit 1
+              fi
+              echo "Attempt $attempt alive at ${elapsed}s."
+            done
+            xcrun simctl io "$DUO_SIMULATOR" screenshot "launch-check/idle-$attempt.png"
+          done
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
         with:
-          name: Absorb-iPhone-Duo-unsigned
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
+          name: Absorb-iPhone-Duo-launch-check
+          path: launch-check/
+          if-no-files-found: warn
           retention-days: 7
