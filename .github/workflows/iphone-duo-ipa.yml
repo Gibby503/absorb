@@ -47,12 +47,11 @@ jobs:
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Boot a real Duo simulator and pin the hinge tool
+      - name: Find a real Duo simulator and pin the hinge tool
         run: |
           set -euo pipefail
           duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
           echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
-          xcrun simctl boot "$duo"
           git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
           test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
@@ -96,6 +95,8 @@ jobs:
         timeout-minutes: 38
         run: |
           set -euo pipefail
+          xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
+          xcrun simctl boot "$DUO_SIMULATOR"
           xcrun simctl bootstatus "$DUO_SIMULATOR" -b
           bash ../diagnostics/.github/scripts/check-duo-launch.sh \
             "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \

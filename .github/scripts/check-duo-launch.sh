@@ -38,7 +38,7 @@ verify_inner_scene() {
 capture() {
   local label="$1" expected="$2" display
   local posture="launch-check/$label-posture.json"
-  for attempt in 1 2 3 4; do
+  for attempt in 1 2 3 4 5 6 7 8; do
     if hinge posture --json > "$posture" && display="$(python3 "$pose_check" "$posture" "$expected" 2>launch-check/"$label"-posture-error.txt)"; then
       cat "$posture"
       xcrun simctl io "$device" screenshot --display="$display" "launch-check/$label.png"
