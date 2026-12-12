@@ -13,7 +13,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: e6cc3d2d6db3a62987b321362d29343bdadcfbc6
+      ABSORB_SOURCE_SHA: 21b3d00fbaf6cb17e5142753bd51f84f7946afcf
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = abf5a1fbf7d300e5cf0c3c7a4111fee4559ff473
+          test "$(git rev-parse 'HEAD^{tree}')" = b683c939100f234866a538782556dd4801032e25
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -64,7 +64,7 @@ jobs:
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub --build-number=316
+          flutter build ios --release --no-codesign --no-pub --build-number=317
 
       - name: Verify device app and package IPA
         run: |
@@ -80,6 +80,7 @@ jobs:
           sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
           platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
           test "$bundle" = com.gibby503.absorbduo
+          test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "Absorb Duo"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist")" = AppIcon
           test -s "$app/AppIcon60x60@2x.png"
