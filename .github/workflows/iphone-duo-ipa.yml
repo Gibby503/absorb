@@ -68,6 +68,7 @@ jobs:
           for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
+          xcrun simctl list devices available
           xcrun simctl list devices available -j > "$RUNNER_TEMP/launch-devices.json"
           python3 - <<'PY' >> "$GITHUB_ENV"
           import json, os
@@ -76,8 +77,12 @@ jobs:
           devices = json.loads((Path(os.environ["RUNNER_TEMP"]) / "launch-devices.json").read_text())["devices"]
           runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
           duo = next(device for device in devices[runtime] if device["name"] == "iPhone Duo")
-          phones = [device for device in devices[runtime] if device["name"].startswith("iPhone ") and device["name"] != "iPhone Duo"]
-          phone = next((device for device in phones if device["name"] == "iPhone 18 Pro"), phones[0])
+          ordered_devices = devices[runtime] + [
+              device for key in sorted(devices, reverse=True) if key != runtime
+              for device in devices[key]
+          ]
+          phone = next(device for device in ordered_devices
+                       if device["name"].startswith("iPhone") and "Duo" not in device["name"])
           for label, device in (("WIDE", duo), ("NARROW", phone)):
               print(f"{label}_SIMULATOR={device['udid']}")
               print(f"{label}_MODEL={device['name']}")
