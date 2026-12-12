@@ -1,0 +1,151 @@
+name: Absorb Duo single-window native media check
+
+on:
+  push:
+    branches: [iphone-duo-single-window-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Gibby503/absorb'
+    strategy:
+      fail-fast: false
+      matrix:
+        restore: ["false", "true"]
+    name: Native media with restore=${{ matrix.restore }}
+    runs-on: xcode-27
+    timeout-minutes: 55
+    env:
+      ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
+      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+
+    defaults:
+      run:
+        working-directory: source
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: diagnostics
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.ABSORB_SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+
+      - name: Verify source and install Flutter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
+          test "$(cat .flutter-version)" = 3.47.0
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Boot a clean iOS simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone 18 Pro Max"))')"
+          echo "MEDIA_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+
+      - name: Seed the upstream OrderedSet pod metadata
+        run: bash ../diagnostics/.github/scripts/seed-ordered-set-spec.sh
+
+      - name: Prepare the test entry point and arm64 dependencies
+        run: |
+          set -euo pipefail
+          # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
+          python3 - <<'PY'
+          from pathlib import Path
+          podfile = Path("ios/Podfile")
+          original = podfile.read_text()
+          placeholder = "# platform :ios, '13.0'"
+          assert original.count(placeholder) == 1
+          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
+          assert original.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              # The Whisper pod vendors the Apple ARM backend and excludes x86 sources.
+              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+          PY
+          for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
+            printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
+          done
+          mkdir -p integration_test
+          cp ../diagnostics/.github/fixtures/native_media_smoke.dart integration_test/native_media_smoke_test.dart
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("pubspec.yaml")
+          source = file.read_text()
+          file.write_text(source.replace("dev_dependencies:\n", "dev_dependencies:\n  integration_test:\n    sdk: flutter\n"))
+          PY
+          flutter pub get
+
+      - name: Stream native audio and reopen the EPUB
+        timeout-minutes: 42
+        run: |
+          set -euo pipefail
+          mkdir -p media-check
+          python3 -u ../diagnostics/.github/fixtures/audiobookshelf.py > media-check/audiobookshelf.log 2>&1 &
+          fixture_pid=$!
+          capture() {
+            kill "$fixture_pid" 2>/dev/null || true
+            xcrun simctl io "$MEDIA_SIMULATOR" screenshot media-check/final.png || true
+            xcrun simctl spawn "$MEDIA_SIMULATOR" log show --style compact --last 15m \
+              --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.gibby503.absorbduo")' \
+              > media-check/simulator.log 2>&1 || true
+            for report in ~/Library/Logs/DiagnosticReports/Runner*.ips; do
+              if [[ -f "$report" ]]; then cp "$report" media-check/; fi
+            done
+          }
+          trap capture EXIT
+          ready=false
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --max-time 2 http://127.0.0.1:8765/ping > media-check/fixture-health.json; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            cat media-check/audiobookshelf.log >&2
+            echo "The synthetic server did not become ready." >&2
+            exit 1
+          fi
+          cat media-check/fixture-health.json
+          xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
+          xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
+          flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+            --dart-define=ABSORB_DUO_LAUNCH_TRACE=true --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: Absorb-Duo-321-media-restore-${{ matrix.restore }}
+          path: source/media-check/
+          if-no-files-found: warn
+          retention-days: 7

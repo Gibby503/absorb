@@ -1,8 +1,8 @@
-name: Absorb Duo diagnostic simulator launch
+name: Absorb Duo single-window launch check
 
 on:
   push:
-    branches: [iphone-duo-startup-sim-check]
+    branches: [iphone-duo-single-window-ci]
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 55
     env:
       HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
-      ABSORB_SOURCE_SHA: 28ff1262ff2d27ff64e1a7c3d3cb55366bdfb73e
+      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 5ea34ed86bac46f844c495b23732091da18dbc9c
+          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -56,34 +56,8 @@ jobs:
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
           test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
 
-      - name: Seed the upstream OrderedSet metadata for the simulator
-        run: |
-          set -euo pipefail
-          # This runner could read the CocoaPods index but could not resolve
-          # jsDelivr, the redirect host for this pod's specs. Use the same
-          # official specs from their pinned source repository.
-          if [[ ! -f "$HOME/.cocoapods/repos/trunk/.url" ]]; then
-            pod repo add-cdn trunk https://cdn.cocoapods.org/
-          fi
-          python3 - <<'PY'
-          import json
-          import subprocess
-          from pathlib import Path
-          versions = ("1.0.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5",
-                      "2.0.6", "3.0.0", "3.0.1", "3.1.0", "4.0.0", "5.0.0", "6.0.3")
-          root = Path.home() / ".cocoapods/repos/trunk/Specs/6/8/6/OrderedSet"
-          upstream = "https://raw.githubusercontent.com/CocoaPods/Specs/af9844056036df213f8f6acdb1f7a265f250fbfc"
-          for version in versions:
-              path = root / version / "OrderedSet.podspec.json"
-              document = subprocess.check_output(
-                  ["curl", "--silent", "--show-error", "--fail", "--retry", "3",
-                   f"{upstream}/Specs/6/8/6/OrderedSet/{version}/{path.name}"]
-              )
-              spec = json.loads(document)
-              assert spec["name"] == "OrderedSet" and spec["version"] == version
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_bytes(document)
-          PY
+      - name: Seed the upstream OrderedSet pod metadata
+        run: bash ../diagnostics/.github/scripts/seed-ordered-set-spec.sh
 
       - name: Build the reviewed app for arm64 simulators
         run: |
@@ -118,7 +92,7 @@ jobs:
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
           flutter pub get --enforce-lockfile
-          flutter build ios --simulator --debug --no-codesign --no-pub --build-number=320 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          flutter build ios --simulator --debug --no-codesign --no-pub --build-number=321 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         timeout-minutes: 38
@@ -152,17 +126,21 @@ jobs:
           for screen in fresh-inner-cold outer-cold unfolded-cold; do
             trace="launch-check/$screen-trace.txt"
             cat "$trace"
-            for event in 'App delegate entered' 'Flutter engine run returned true' 'Scene connected' 'Scene became active' 'Window shown' 'Dart runApp' 'Dart framework frame' 'Flutter first frame displayed'; do
+            for event in 'App delegate entered' 'Flutter engine run returned true' 'Scene connected, storyboard window false' 'Scene became active' 'Window shown, key true, scene windows 1' 'Dart runApp' 'Dart framework frame' 'Flutter render callback, splash attached false, key true'; do
               grep -qF "$event" "$trace"
             done
-            grep -qF 'Layout ' "$trace"
+            if [[ "$screen" == outer-cold ]]; then
+              grep -qF 'Layout 466.000 × 678.000 pt, 1398.000 × 2034.000 px' "$trace"
+            else
+              grep -qF 'Layout 951.000 × 669.000 pt, 2853.000 × 2007.000 px' "$trace"
+            fi
             grep -iqF 'Launch trace' "launch-check/$screen-sign-in.txt"
           done
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-320-launch-trace
+          name: Absorb-Duo-321-single-window-trace
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7

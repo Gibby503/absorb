@@ -1,8 +1,8 @@
-name: Absorb Duo unsigned launch diagnostics IPA
+name: Absorb Duo single-window device IPA
 
 on:
   push:
-    branches: [iphone-duo-startup-diagnostics-ci]
+    branches: [iphone-duo-single-window-ci]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: 28ff1262ff2d27ff64e1a7c3d3cb55366bdfb73e
+      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 5ea34ed86bac46f844c495b23732091da18dbc9c
+          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -35,6 +35,21 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Verify the UIKit states recorded by the launch trace
+        run: |
+          set -euo pipefail
+          sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -isysroot "$sdk_path" -fsyntax-only -x objective-c - <<'OBJC'
+          #import <UIKit/UIKit.h>
+          _Static_assert(UISceneActivationStateForegroundActive == 0, "Active scene");
+          _Static_assert(UISceneActivationStateForegroundInactive == 1, "Inactive scene");
+          _Static_assert(UISceneActivationStateBackground == 2, "Background scene");
+          _Static_assert(UIApplicationStateActive == 0, "Active app");
+          _Static_assert(UIApplicationStateInactive == 1, "Inactive app");
+          _Static_assert(UIApplicationStateBackground == 2, "Background app");
+          OBJC
 
       - name: Build unsigned iPhone app
         run: |
@@ -64,7 +79,7 @@ jobs:
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub --build-number=320 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          flutter build ios --release --no-codesign --no-pub --build-number=321 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
 
       - name: Verify device app and package IPA
         run: |
@@ -72,6 +87,18 @@ jobs:
           app=build/ios/iphoneos/Runner.app
           plist="$app/Info.plist"
           plutil -lint "$plist"
+          python3 - "$plist" <<'PYTHON'
+          import plistlib
+          import sys
+          from pathlib import Path
+
+          manifest = plistlib.loads(Path(sys.argv[1]).read_bytes())
+          assert manifest["UILaunchStoryboardName"] == "LaunchScreen"
+          assert "UIMainStoryboardFile" not in manifest
+          configurations = manifest["UIApplicationSceneManifest"]["UISceneConfigurations"]
+          assert "UISceneStoryboardFile" not in configurations["UIWindowSceneSessionRoleApplication"][0]
+          assert configurations["CPTemplateApplicationSceneSessionRoleApplication"][0]["UISceneConfigurationName"] == "CarPlay"
+          PYTHON
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
           bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
@@ -79,7 +106,7 @@ jobs:
           minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
           sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
           platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
-          test "$build" = 320
+          test "$build" = 321
           test "$bundle" = com.gibby503.absorbduo
           test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "Absorb Duo"
@@ -97,7 +124,7 @@ jobs:
           stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
           mkdir -p "$dist" "$stage/Payload"
           ditto "$app" "$stage/Payload/Runner.app"
-          ipa="Absorb-Duo-Launch-Diagnostic-$version-$build.ipa"
+          ipa="Absorb-Duo-Single-Window-$version-$build.ipa"
           (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
           unzip -tq "$dist/$ipa"
           unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
@@ -112,7 +139,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Absorb-Duo-launch-diagnostic-unsigned
+          name: Absorb-Duo-321-single-window-unsigned
           path: dist/
           if-no-files-found: error
           compression-level: 0
