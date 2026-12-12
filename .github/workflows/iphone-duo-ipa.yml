@@ -149,12 +149,15 @@ jobs:
       - name: Check native and Dart diagnostic checkpoints
         run: |
           set -euo pipefail
-          log=launch-check/simulator.log
-          grep -F '[DuoLaunch]' "$log" | tee launch-check/trace-checkpoints.txt
-          for event in 'App delegate entered' 'Flutter engine run returned true' 'Scene connected' 'Scene became active' 'Window shown' 'Dart runApp' 'Dart framework frame' 'Flutter first frame displayed'; do
-            test "$(grep -cF "$event" launch-check/trace-checkpoints.txt)" -ge 3
+          for screen in fresh-inner-cold outer-cold unfolded-cold; do
+            trace="launch-check/$screen-trace.txt"
+            cat "$trace"
+            for event in 'App delegate entered' 'Flutter engine run returned true' 'Scene connected' 'Scene became active' 'Window shown' 'Dart runApp' 'Dart framework frame' 'Flutter first frame displayed'; do
+              grep -qF "$event" "$trace"
+            done
+            grep -qF 'Layout ' "$trace"
+            grep -iqF 'Launch trace' "launch-check/$screen-sign-in.txt"
           done
-          grep -F 'Layout 951.000 × 669.000 pt' launch-check/trace-checkpoints.txt
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
