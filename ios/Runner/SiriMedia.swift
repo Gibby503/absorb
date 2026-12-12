@@ -39,14 +39,27 @@ final class SiriBridge {
       pending.forEach { $0() }
       result(true)
     case "catalogUpdated":
+      guard SiriLibrary.isEnabled else {
+        log("Skipped publishing the Siri library for this build")
+        result(false)
+        return
+      }
       SiriLibrary.update(args)
       result(true)
     case "donate":
+      guard SiriLibrary.isEnabled else {
+        result(false)
+        return
+      }
       SiriLibrary.donate(args)
       result(true)
     case "authorizationStatus":
-      result(SiriLibrary.statusName(INPreferences.siriAuthorizationStatus()))
+      result(SiriLibrary.isEnabled ? SiriLibrary.statusName(INPreferences.siriAuthorizationStatus()) : "unsupported")
     case "requestAuthorization":
+      guard SiriLibrary.isEnabled else {
+        result("unsupported")
+        return
+      }
       INPreferences.requestSiriAuthorization { status in
         DispatchQueue.main.async {
           self.log("authorization -> \(SiriLibrary.statusName(status))")
@@ -112,6 +125,8 @@ final class SiriBridge {
 /// the books to suggest, and what was played (so Siri learns the listener's
 /// books and offers them on the lock screen and in Spotlight).
 enum SiriLibrary {
+  // iOS builds distributed without the Siri capability can opt out of publishing.
+  static let isEnabled = Bundle.main.object(forInfoDictionaryKey: "AbsorbSiriKitEnabled") as? Bool ?? true
   static let catalogFileName = "siri_catalog.json"
 
   static func statusName(_ status: INSiriAuthorizationStatus) -> String {
