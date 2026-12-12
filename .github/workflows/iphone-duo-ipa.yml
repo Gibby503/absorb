@@ -1,8 +1,8 @@
-name: Absorb Duo unfolded launch check
+name: Absorb Duo native media check
 
 on:
   push:
-    branches: [iphone-duo-folded-launch-check]
+    branches: [iphone-duo-native-media-check]
 
 permissions:
   contents: read
@@ -10,10 +10,15 @@ permissions:
 jobs:
   build:
     if: github.repository == 'Gibby503/absorb'
+    strategy:
+      fail-fast: false
+      matrix:
+        restore: ["false", "true"]
+    name: Native media with restore=${{ matrix.restore }}
     runs-on: xcode-27
     timeout-minutes: 55
     env:
-      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+      ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
       ABSORB_SOURCE_SHA: 21b3d00fbaf6cb17e5142753bd51f84f7946afcf
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -47,17 +52,14 @@ jobs:
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Boot a real Duo simulator and pin the hinge tool
+      - name: Boot a clean iOS simulator
         run: |
           set -euo pipefail
-          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-1"] if d["name"] == "iPhone Duo"))')"
-          echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
-          xcrun simctl boot "$duo"
-          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
-          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
-          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone 18 Pro Max"))')"
+          echo "MEDIA_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
 
-      - name: Build the reviewed app for arm64 simulators
+      - name: Prepare the test entry point and arm64 dependencies
         run: |
           set -euo pipefail
           # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
@@ -89,23 +91,47 @@ jobs:
           for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
-          flutter pub get --enforce-lockfile
-          flutter build ios --simulator --debug --no-codesign --no-pub --build-number=317
+          mkdir -p integration_test
+          cp ../diagnostics/.github/fixtures/native_media_smoke.dart integration_test/native_media_smoke_test.dart
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("pubspec.yaml")
+          source = file.read_text()
+          file.write_text(source.replace("dev_dependencies:\n", "dev_dependencies:\n  integration_test:\n    sdk: flutter\n"))
+          PY
+          flutter pub get
 
-      - name: Cold launch closed, unfold while open, then cold launch unfolded
-        timeout-minutes: 38
+      - name: Stream native audio and reopen the EPUB
         run: |
           set -euo pipefail
-          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
-          bash ../diagnostics/.github/scripts/check-duo-launch.sh \
-            "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
-            "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
-            ../diagnostics/.github/scripts/check-duo-displays.py
+          mkdir -p media-check
+          python3 ../diagnostics/.github/fixtures/audiobookshelf.py > media-check/audiobookshelf.log 2>&1 &
+          fixture_pid=$!
+          capture() {
+            kill "$fixture_pid" 2>/dev/null || true
+            xcrun simctl io "$MEDIA_SIMULATOR" screenshot media-check/final.png || true
+            xcrun simctl spawn "$MEDIA_SIMULATOR" log show --style compact --last 15m \
+              --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.gibby503.absorbduo")' \
+              > media-check/simulator.log 2>&1 || true
+            for report in ~/Library/Logs/DiagnosticReports/Runner*.ips; do
+              if [[ -f "$report" ]]; then cp "$report" media-check/; fi
+            done
+          }
+          trap capture EXIT
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS http://127.0.0.1:8765/ping; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8765/ping
+          xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
+          xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
+          flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+            --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-317-fold-evidence
-          path: source/launch-check/
+          name: Absorb-Duo-317-media-restore-${{ matrix.restore }}
+          path: source/media-check/
           if-no-files-found: warn
           retention-days: 7
