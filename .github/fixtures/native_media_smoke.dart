@@ -274,10 +274,15 @@ void main() {
         showBookDetailSheet(tester.element(shell), epubId);
         await tapText(tester, 'Read');
         final first = await readLocation(tester);
-        tester
-            .widget<EpubViewer>(find.byType(EpubViewer).first)
-            .epubController
-            .display(cfi: 'chapter1.xhtml');
+        await tester.tapAt(tester.getCenter(find.byType(EpubViewer).first));
+        final chapters = find.byTooltip('Chapters').hitTestable();
+        await until(
+          tester,
+          () => chapters.evaluate().isNotEmpty,
+          'reader chapters control',
+        );
+        await tester.tap(chapters.first);
+        await tapText(tester, 'Second Lighthouse');
         final saved = (await readLocation(
           tester,
           differentFrom: first.startCfi,

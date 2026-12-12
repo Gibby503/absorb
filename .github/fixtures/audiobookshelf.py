@@ -53,6 +53,23 @@ class Server(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def file_bytes(self, data, media_type):
+        range_header = self.headers.get("range", "")
+        if not range_header:
+            return self._bytes(data, media_type, Accept_Ranges="bytes")
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+        if match and (match[1] or match[2]):
+            if match[1]:
+                start = int(match[1])
+                end = min(int(match[2] or len(data) - 1), len(data) - 1)
+            else:
+                start = max(0, len(data) - int(match[2]))
+                end = len(data) - 1
+            if start <= end:
+                return self._bytes(data[start:end + 1], media_type, 206,
+                                   Accept_Ranges="bytes", Content_Range=f"bytes {start}-{end}/{len(data)}")
+        return self._bytes(b"", media_type, 416, Content_Range=f"bytes */{len(data)}")
+
     def js(self, data, status=200):
         self._bytes(json.dumps(data).encode(), "application/json", status)
 
@@ -120,14 +137,9 @@ class Server(BaseHTTPRequestHandler):
             if path.endswith("/cover"):
                 return self._bytes(cover,"image/png")
             if path.endswith("/file/4"):
-                return self._bytes(epub.read_bytes(),"application/epub+zip")
+                return self.file_bytes(epub.read_bytes(), "application/epub+zip")
             if path.endswith("/file/5"):
-                data = (ROOT / "harbor.m4a").read_bytes()
-                match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("range",""))
-                if match:
-                    start,end = int(match[1]), min(int(match[2] or len(data)-1),len(data)-1)
-                    return self._bytes(data[start:end+1],"audio/mp4",206,Accept_Ranges="bytes",Content_Range=f"bytes {start}-{end}/{len(data)}")
-                return self._bytes(data,"audio/mp4",Accept_Ranges="bytes")
+                return self.file_bytes((ROOT / "harbor.m4a").read_bytes(), "audio/mp4")
             return self.js({**item,"userMediaProgress":progress.get(item["id"])})
         return self.js({}, 404)
 

@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 55
     env:
       ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
-      ABSORB_SOURCE_SHA: 36c520f43a88de59bd47601114467e81c5dfa67b
+      ABSORB_SOURCE_SHA: 35343dff10637cb9eb8e1217c53949f8548f8ebc
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 8b11c0a7baaab5c1e2047323d89609b77980d6eb
+          test "$(git rev-parse 'HEAD^{tree}')" = bec0492db261baf09eb8c56d54d9101ba4c18c9c
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-318-media-restore-${{ matrix.restore }}
+          name: Absorb-Duo-319-media-restore-${{ matrix.restore }}
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7
