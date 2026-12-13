@@ -2,7 +2,7 @@ name: Absorb Duo scene-start device IPA
 
 on:
   push:
-    branches: [iphone-duo-scene-startup-cold-verify]
+    branches: [iphone-duo-scene-starts-flutter-ci]
 
 permissions:
   contents: read

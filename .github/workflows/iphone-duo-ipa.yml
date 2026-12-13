@@ -128,6 +128,9 @@ jobs:
           xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
           xcrun simctl boot "$DUO_SIMULATOR"
           xcrun simctl bootstatus "$DUO_SIMULATOR" -b
+          # CoreSimulator does not always pass the host-injected model through
+          # to the app. Match the verified iPhone19,4 runtime before launch.
+          export SIMCTL_CHILD_SIMULATOR_MODEL_IDENTIFIER=iPhone19,4
           bash ../diagnostics/.github/scripts/check-duo-launch.sh \
             "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
             "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \

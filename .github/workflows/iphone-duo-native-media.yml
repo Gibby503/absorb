@@ -113,7 +113,8 @@ jobs:
           fixture_pid=$!
           capture() {
             kill "$fixture_pid" 2>/dev/null || true
-            xcrun simctl io "$MEDIA_SIMULATOR" screenshot media-check/final.png || true
+            if [[ -n "${trace_pid:-}" ]]; then kill "$trace_pid" 2>/dev/null || true; fi
+            xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display=1 media-check/final.png || true
             xcrun simctl spawn "$MEDIA_SIMULATOR" log show --style compact --last 15m \
               --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.gibby503.absorbduo")' \
               > media-check/simulator.log 2>&1 || true
@@ -138,20 +139,16 @@ jobs:
           fi
           cat media-check/fixture-health.json
           xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
+          xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl setenv SIMULATOR_MODEL_IDENTIFIER iPhone19,4
+          export SIMCTL_CHILD_SIMULATOR_MODEL_IDENTIFIER=iPhone19,4
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
+          python3 ../diagnostics/.github/scripts/capture-duo-media-trace.py \
+            "$MEDIA_SIMULATOR" media-check/launch-trace.txt &
+          trace_pid=$!
           flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
             --dart-define=ABSORB_DUO_LAUNCH_TRACE=true --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
-          data_dir="$(xcrun simctl get_app_container "$MEDIA_SIMULATOR" com.gibby503.absorbduo data)"
-          python3 - "$data_dir/Library/Preferences/com.gibby503.absorbduo.plist" <<'PYTHON'
-          from pathlib import Path
-          import plistlib
-          import sys
-          trace = plistlib.loads(Path(sys.argv[1]).read_bytes())["AbsorbDuoBootTraceLatest"]
-          text = "\n".join(trace)
-          assert text.index("Flutter startup deferred to scene") < text.index("Scene connected")
-          assert text.index("Scene connected") < text.index("Flutter engine run returned true")
-          Path("media-check/launch-trace.txt").write_text(text + "\n")
-          PYTHON
+          cat media-check/launch-trace.txt
+          python3 ../diagnostics/.github/scripts/check-duo-deferred-startup.py media-check/launch-trace.txt
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
