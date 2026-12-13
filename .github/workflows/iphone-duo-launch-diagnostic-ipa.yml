@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - variant: duo
-            source: c8c4ace21970c602dc5b3cff8f8efa74d42dce3b
-            tree: 1586c23770b74017aa4a638d1e351bda26afbd70
+            source: 9da0cc635f7ae2fc7cf5e59e50dffb2a6a7bc6af
+            tree: 502a8596b8a2407cf63977a3957fbbf1e2bb2279
             build: 325
             bundle: com.gibby503.absorbduo
             name: Absorb Duo
