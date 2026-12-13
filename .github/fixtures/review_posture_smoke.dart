@@ -28,6 +28,7 @@ void main() {
     final documents = await getApplicationDocumentsDirectory();
     final handshake = Directory('${documents.path}/duo-posture-smoke');
     handshake.createSync();
+    final testErrorHandler = FlutterError.onError;
     app.main([]);
 
     final signIn = find.byType(LoginScreen);
@@ -39,7 +40,8 @@ void main() {
             WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
         'visible sign-in on $name at $expected',
       );
-      await tester.pump(const Duration(seconds: 25));
+      FlutterError.onError = testErrorHandler;
+      await tester.pump(Duration(seconds: name == 'live-fold-transition' ? 5 : 25));
       expect(signIn, findsOneWidget);
       expect(View.of(tester.element(signIn)).physicalSize, expected);
       File('${handshake.path}/$name.ready').writeAsStringSync(expected.toString());

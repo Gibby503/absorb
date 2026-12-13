@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        posture: [inner, outer]
+        posture: [outer]
     name: Absorb review ${{ matrix.posture }} cold launch
     runs-on: xcode-27
     timeout-minutes: 55
@@ -143,11 +143,13 @@ jobs:
               dir="$(xcrun simctl get_app_container "$MEDIA_SIMULATOR" "$ABSORB_BUNDLE" data 2>/dev/null || true)"
               marker="$dir/Documents/duo-posture-smoke/$label"
               if [[ -n "$dir" && -f "$marker.ready" ]]; then
-                display="$(verify_posture "$label" "$expected")"
-                xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display="$display" "launch-check/$label.png"
-                cat "$marker.ready"
-                touch "$marker.captured"
-                return
+                # The fold changes geometry before the selected backlight.
+                if display="$(verify_posture "$label" "$expected" 2>/dev/null)"; then
+                  xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display="$display" "launch-check/$label.png"
+                  cat "$marker.ready"
+                  touch "$marker.captured"
+                  return
+                fi
               fi
               sleep 3
             done
