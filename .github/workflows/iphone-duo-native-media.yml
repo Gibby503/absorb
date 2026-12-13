@@ -1,8 +1,8 @@
-name: Absorb Duo scene-start native media check
+name: Absorb trace-free native media
 
 on:
   push:
-    branches: [iphone-duo-scene-startup-cold-verify]
+    branches: [iphone-duo-trace-free-verification]
 
 permissions:
   contents: read
@@ -14,12 +14,24 @@ jobs:
       fail-fast: false
       matrix:
         restore: ["false", "true"]
-    name: Native media with restore=${{ matrix.restore }}
+        variant: [duo, review]
+        include:
+          - variant: duo
+            source: f62a10277dde2e5efe48187d8ab3715a765f532e
+            tree: 4904d34de861055bf2aac1d83a6bdac6a6e06503
+            bundle: com.gibby503.absorbduo
+          - variant: review
+            source: c18cda59045df6d5dd7974ec037cfb4abfed462d
+            tree: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
+            bundle: com.barnabas.absorb
+    name: Native media ${{ matrix.variant }} with restore=${{ matrix.restore }}
     runs-on: xcode-27
     timeout-minutes: 55
     env:
       ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
-      ABSORB_SOURCE_SHA: 671bbaedf4e5774e37c5cf1b0393e0b59dabbd5b
+      ABSORB_SOURCE_SHA: ${{ matrix.source }}
+      ABSORB_SOURCE_TREE: ${{ matrix.tree }}
+      ABSORB_BUNDLE: ${{ matrix.bundle }}
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
@@ -43,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 5c857abb37e84d95873662c02b2b967367dca6ae
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
@@ -113,10 +125,9 @@ jobs:
           fixture_pid=$!
           capture() {
             kill "$fixture_pid" 2>/dev/null || true
-            if [[ -n "${trace_pid:-}" ]]; then kill "$trace_pid" 2>/dev/null || true; fi
             xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display=1 media-check/final.png || true
             xcrun simctl spawn "$MEDIA_SIMULATOR" log show --style compact --last 15m \
-              --predicate 'process == "Runner" OR (process == "SpringBoard" AND eventMessage CONTAINS "com.gibby503.absorbduo")' \
+              --predicate "process == \"Runner\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"$ABSORB_BUNDLE\")" \
               > media-check/simulator.log 2>&1 || true
             for report in ~/Library/Logs/DiagnosticReports/Runner*.ips; do
               if [[ -f "$report" ]]; then cp "$report" media-check/; fi
@@ -139,21 +150,14 @@ jobs:
           fi
           cat media-check/fixture-health.json
           xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
-          xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl setenv SIMULATOR_MODEL_IDENTIFIER iPhone19,4
-          export SIMCTL_CHILD_SIMULATOR_MODEL_IDENTIFIER=iPhone19,4
-          xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
-          python3 ../diagnostics/.github/scripts/capture-duo-media-trace.py \
-            "$MEDIA_SIMULATOR" media-check/launch-trace.txt &
-          trace_pid=$!
+          xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$ABSORB_BUNDLE" || true
           flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-            --dart-define=ABSORB_DUO_LAUNCH_TRACE=true --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
-          cat media-check/launch-trace.txt
-          python3 ../diagnostics/.github/scripts/check-duo-deferred-startup.py media-check/launch-trace.txt
+            --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-323-media-restore-${{ matrix.restore }}
+          name: Absorb-${{ matrix.variant }}-media-restore-${{ matrix.restore }}
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7

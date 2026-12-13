@@ -51,17 +51,17 @@ capture() {
   return 1
 }
 
-capture_trace() {
-  local label="$1" data_dir
+verify_trace_preference_removed() {
+  local data_dir
   data_dir="$(xcrun simctl get_app_container "$device" "$bundle" data)"
-  python3 - "$data_dir/Library/Preferences/$bundle.plist" "launch-check/$label-trace.txt" <<'PYTHON'
+  python3 - "$data_dir/Library/Preferences/$bundle.plist" <<'PYTHON'
 import plistlib
 import sys
 from pathlib import Path
 
-preferences = plistlib.loads(Path(sys.argv[1]).read_bytes())
-trace = preferences["AbsorbDuoBootTraceLatest"]
-Path(sys.argv[2]).write_text("\n".join(trace) + "\n")
+preferences = Path(sys.argv[1])
+if preferences.exists():
+    assert "AbsorbDuoBootTraceLatest" not in plistlib.loads(preferences.read_bytes())
 PYTHON
 }
 
@@ -81,6 +81,22 @@ still_running() {
 
 xcrun simctl uninstall "$device" "$bundle" 2>/dev/null || true
 xcrun simctl install "$device" "$app"
+if [[ "$bundle" == com.gibby503.absorbduo ]]; then
+  # Simulate the saved preference from a build 323 installation.
+  data_dir="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+  python3 - "$data_dir/Library/Preferences/$bundle.plist" <<'PYTHON'
+import plistlib
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.parent.mkdir(parents=True, exist_ok=True)
+prefs = plistlib.loads(path.read_bytes()) if path.exists() else {}
+prefs["AbsorbDuoBootTraceLatest"] = ["synthetic startup snapshot"]
+path.write_bytes(plistlib.dumps(prefs))
+assert "AbsorbDuoBootTraceLatest" in plistlib.loads(path.read_bytes())
+PYTHON
+fi
 if [[ "$first_screen" == inner ]]; then
   hinge close
   hinge orient portrait
@@ -91,7 +107,7 @@ if [[ "$first_screen" == inner ]]; then
   sleep 35
   capture fresh-inner-cold inner
   still_running fresh-inner-cold || failures=1
-  capture_trace fresh-inner-cold
+  verify_trace_preference_removed
   verify_inner_scene fresh-inner-cold "$started" || failures=1
   xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
 fi
@@ -102,7 +118,7 @@ launch
 sleep 35
 capture outer-cold outer
 still_running outer-cold
-capture_trace outer-cold
+verify_trace_preference_removed
 started="$(date '+%Y-%m-%d %H:%M:%S')"
 open_inner
 sleep 5
@@ -117,6 +133,6 @@ launch
 sleep 35
 capture unfolded-cold inner
 still_running unfolded-cold || failures=1
-capture_trace unfolded-cold
+verify_trace_preference_removed
 verify_inner_scene unfolded-cold "$started" || failures=1
 exit "$failures"

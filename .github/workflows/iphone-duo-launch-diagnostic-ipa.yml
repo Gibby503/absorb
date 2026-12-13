@@ -1,8 +1,8 @@
-name: Absorb Duo scene-start device IPA
+name: Absorb trace-free arm64 IPA
 
 on:
   push:
-    branches: [iphone-duo-scene-startup-cold-verify]
+    branches: [iphone-duo-trace-free-verification]
 
 permissions:
   contents: read
@@ -11,9 +11,34 @@ jobs:
   build:
     if: github.repository == 'Gibby503/absorb'
     runs-on: xcode-27
+    name: Device IPA (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: duo
+            source: f62a10277dde2e5efe48187d8ab3715a765f532e
+            tree: 4904d34de861055bf2aac1d83a6bdac6a6e06503
+            build: 324
+            bundle: com.gibby503.absorbduo
+            name: Absorb Duo
+            slug: Absorb-Duo
+          - variant: review
+            source: c18cda59045df6d5dd7974ec037cfb4abfed462d
+            tree: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
+            build: 316
+            bundle: com.barnabas.absorb
+            name: Absorb
+            slug: Absorb-Upstream-Review
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: 671bbaedf4e5774e37c5cf1b0393e0b59dabbd5b
+      ABSORB_SOURCE_SHA: ${{ matrix.source }}
+      ABSORB_SOURCE_TREE: ${{ matrix.tree }}
+      ABSORB_VARIANT: ${{ matrix.variant }}
+      ABSORB_BUILD: ${{ matrix.build }}
+      ABSORB_BUNDLE: ${{ matrix.bundle }}
+      ABSORB_DISPLAY_NAME: ${{ matrix.name }}
+      ABSORB_PACKAGE: ${{ matrix.slug }}
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 5c857abb37e84d95873662c02b2b967367dca6ae
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -35,21 +60,6 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-
-      - name: Verify the UIKit states recorded by the launch trace
-        run: |
-          set -euo pipefail
-          sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
-            -isysroot "$sdk_path" -fsyntax-only -x objective-c - <<'OBJC'
-          #import <UIKit/UIKit.h>
-          _Static_assert(UISceneActivationStateForegroundActive == 0, "Active scene");
-          _Static_assert(UISceneActivationStateForegroundInactive == 1, "Inactive scene");
-          _Static_assert(UISceneActivationStateBackground == 2, "Background scene");
-          _Static_assert(UIApplicationStateActive == 0, "Active app");
-          _Static_assert(UIApplicationStateInactive == 1, "Inactive app");
-          _Static_assert(UIApplicationStateBackground == 2, "Background app");
-          OBJC
 
       - name: Build unsigned iPhone app
         run: |
@@ -79,7 +89,11 @@ jobs:
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub --build-number=323 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          if [[ "$ABSORB_VARIANT" == duo ]]; then
+            flutter build ios --release --no-codesign --no-pub --build-number="$ABSORB_BUILD"
+          else
+            flutter build ios --release --no-codesign --no-pub
+          fi
 
       - name: Verify device app and package IPA
         run: |
@@ -106,10 +120,17 @@ jobs:
           minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
           sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
           platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
-          test "$build" = 323
-          test "$bundle" = com.gibby503.absorbduo
-          test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "Absorb Duo"
+          test "$build" = "$ABSORB_BUILD"
+          test "$bundle" = "$ABSORB_BUNDLE"
+          case "$ABSORB_VARIANT" in
+            duo) test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false ;;
+            review)
+              ! /usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist"
+              test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.developer.siri' ios/Runner/Runner.entitlements)" = true
+              test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.application-groups:0' ios/Runner/Runner.entitlements)" = group.com.barnabas.absorb
+              ;;
+          esac
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "$ABSORB_DISPLAY_NAME"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist")" = AppIcon
           test -s "$app/AppIcon60x60@2x.png"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/PlugIns/NowPlayingWidgetExtension.appex/Info.plist")" = "$bundle.NowPlayingWidget"
@@ -124,10 +145,26 @@ jobs:
           stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
           mkdir -p "$dist" "$stage/Payload"
           ditto "$app" "$stage/Payload/Runner.app"
-          ipa="Absorb-Duo-Scene-Startup-$version-$build.ipa"
+          ipa="$ABSORB_PACKAGE-$version-$build.ipa"
           (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
           unzip -tq "$dist/$ipa"
           unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
+          python3 - "$app" "$executable" "$ABSORB_VARIANT" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          app, binary, variant = sys.argv[1:]
+          app = Path(app)
+          runner = (app / binary).read_bytes()
+          dart = (app / "Frameworks/App.framework/App").read_bytes()
+          forbidden = (b"DuoLaunchTrace", b"Launch trace", b"duo-launch-trace", b"ABSORB_DUO_LAUNCH_TRACE", b"Dart framework frame")
+          for marker in forbidden:
+              assert marker not in runner and marker not in dart, marker
+          assert b"AbsorbDuoBootTraceLatest" not in dart
+          if variant == "review":
+              assert b"AbsorbDuoBootTraceLatest" not in runner
+              assert b"com.gibby503" not in runner and b"com.gibby503" not in dart
+          PYTHON
           (cd "$dist" && shasum -a 256 "$ipa" | tee "$ipa.sha256")
           {
             printf 'Source commit: %s\nBundle: %s\nVersion: %s (%s)\n' "$ABSORB_SOURCE_SHA" "$bundle" "$version" "$build"
@@ -139,7 +176,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Absorb-Duo-323-scene-startup-unsigned
+          name: ${{ matrix.slug }}-${{ matrix.build }}-unsigned-arm64
           path: dist/
           if-no-files-found: error
           compression-level: 0

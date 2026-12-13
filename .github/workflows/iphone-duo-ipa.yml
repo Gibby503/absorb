@@ -1,8 +1,8 @@
-name: Absorb Duo scene-start cold launch
+name: Absorb trace-free Duo cold launches
 
 on:
   push:
-    branches: [iphone-duo-scene-startup-cold-verify]
+    branches: [iphone-duo-trace-free-verification]
 
 permissions:
   contents: read
@@ -16,21 +16,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - build: 323
-            source: 671bbaedf4e5774e37c5cf1b0393e0b59dabbd5b
-            tree: 5c857abb37e84d95873662c02b2b967367dca6ae
-            storyboard_window: 'false'
-            window_checkpoint: 'Window shown, key true, scene windows 1'
-            render_checkpoint: 'Flutter render callback, splash attached false, key true'
+          - variant: duo
+            source: f62a10277dde2e5efe48187d8ab3715a765f532e
+            tree: 4904d34de861055bf2aac1d83a6bdac6a6e06503
+            build: 324
+            bundle: com.gibby503.absorbduo
+          - variant: review
+            source: c18cda59045df6d5dd7974ec037cfb4abfed462d
+            tree: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
+            build: 316
+            bundle: com.barnabas.absorb
     timeout-minutes: 55
     env:
       HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
       ABSORB_SOURCE_SHA: ${{ matrix.source }}
       ABSORB_SOURCE_TREE: ${{ matrix.tree }}
       ABSORB_BUILD: ${{ matrix.build }}
-      STORYBOARD_WINDOW: ${{ matrix.storyboard_window }}
-      WINDOW_CHECKPOINT: ${{ matrix.window_checkpoint }}
-      RENDER_CHECKPOINT: ${{ matrix.render_checkpoint }}
+      ABSORB_BUNDLE: ${{ matrix.bundle }}
       DUO_SIMULATOR_XCODE: /Applications/Xcode_27.2.app/Contents/Developer
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -117,7 +119,8 @@ jobs:
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
           flutter pub get --enforce-lockfile
-          flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD" --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          flutter test test/widgets/ios_library_workspace_test.dart --no-pub
+          flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD"
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         id: duo_launch
@@ -128,36 +131,16 @@ jobs:
           xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
           xcrun simctl boot "$DUO_SIMULATOR"
           xcrun simctl bootstatus "$DUO_SIMULATOR" -b
-          # CoreSimulator does not always pass the host-injected model through
-          # to the app. Match the verified iPhone19,4 runtime before launch.
-          export SIMCTL_CHILD_SIMULATOR_MODEL_IDENTIFIER=iPhone19,4
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)" = "$ABSORB_BUNDLE"
           bash ../diagnostics/.github/scripts/check-duo-launch.sh \
             "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
             "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
             ../diagnostics/.github/scripts/check-duo-displays.py inner
 
-      - name: Check native and Dart diagnostic checkpoints
-        run: |
-          set -euo pipefail
-          for screen in fresh-inner-cold outer-cold unfolded-cold; do
-            trace="launch-check/$screen-trace.txt"
-            cat "$trace"
-            for event in 'App delegate entered' 'Flutter engine run returned true' "Scene connected, storyboard window $STORYBOARD_WINDOW" 'Scene became active' "$WINDOW_CHECKPOINT" 'Dart runApp' 'Dart framework frame' "$RENDER_CHECKPOINT"; do
-              grep -qF "$event" "$trace"
-            done
-            grep -qF "App delegate entered, iOS 27.2" "$trace"
-            if [[ "$screen" == outer-cold ]]; then
-              grep -qF 'Layout 466.000 × 678.000 pt, 1398.000 × 2034.000 px' "$trace"
-            else
-              grep -qF 'Layout 951.000 × 669.000 pt, 2853.000 × 2007.000 px' "$trace"
-            fi
-            python3 ../diagnostics/.github/scripts/check-duo-deferred-startup.py "$trace"
-          done
-
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-ios27.2-build-${{ matrix.build }}-trace
+          name: Absorb-Duo-ios27.2-launch-${{ matrix.build }}
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7
