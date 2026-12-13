@@ -30,7 +30,7 @@ jobs:
       ABSORB_BUNDLE: ${{ matrix.bundle }}
       DUO_SIMULATOR_XCODE: /Applications/Xcode_27.2.app/Contents/Developer
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
     defaults:
       run:
@@ -55,7 +55,7 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
@@ -117,8 +117,13 @@ jobs:
           flutter test test/widgets/ios_library_workspace_test.dart --no-pub
           flutter build ios --simulator --debug --no-pub --build-number="$ABSORB_BUILD"
           app=build/ios/iphonesimulator/Runner.app
+          # Apply the project's existing entitlements to the local simulator
+          # app explicitly. This build will never be exported or installed on iOS.
+          widget="$app/PlugIns/NowPlayingWidgetExtension.appex"
+          codesign --force --sign - --entitlements ios/NowPlayingWidget/NowPlayingWidgetExtension.entitlements "$widget"
+          codesign --force --sign - --entitlements ios/Runner/Runner.entitlements "$app"
           codesign --verify "$app"
-          codesign --display --entitlements :- "$app" > "$RUNNER_TEMP/absorb-simulator-entitlements.plist"
+          codesign --display --entitlements - "$app" > "$RUNNER_TEMP/absorb-simulator-entitlements.plist"
           entitlement_file="$RUNNER_TEMP/absorb-simulator-entitlements.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.developer.siri' "$entitlement_file")" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.application-groups:0' "$entitlement_file")" = group.com.barnabas.absorb
