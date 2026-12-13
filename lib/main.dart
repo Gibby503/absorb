@@ -259,14 +259,6 @@ Future<void> applyOrientationLock() async {
         ]);
 }
 
-const _duoLaunchTrace = bool.fromEnvironment('ABSORB_DUO_LAUNCH_TRACE');
-
-void _recordDuoLaunch(String step) {
-  if (!_duoLaunchTrace || !AppPlatform.isIOS) return;
-  const channel = MethodChannel('com.absorb.duo-launch-trace');
-  unawaited(channel.invokeMethod<void>(step).catchError((Object _) {}));
-}
-
 void main(List<String> args) async {
   // On Windows and Linux the single sign-on window draws its title bar with
   // a second run of main, handed these args. Without this, that run started
@@ -274,7 +266,6 @@ void main(List<String> args) async {
   if (runWebViewTitleBarWidget(args)) return;
   if (!AppPlatform.isWeb) HttpOverrides.global = _CertOverrides();
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
-  _recordDuoLaunch('Dart binding ready');
   // A right click opens the app's own menus, as it does on Windows.
   if (AppPlatform.isWeb) unawaited(BrowserContextMenu.disableContextMenu());
   WebAddress.instance.start();
@@ -307,7 +298,6 @@ void main(List<String> args) async {
   try {
     await applyOrientationLock().timeout(const Duration(seconds: 2));
   } catch (_) {}
-  _recordDuoLaunch('Dart orientation complete');
 
   // Known before the first frame: the app is laid out for a remote from the
   // start on a TV.
@@ -366,8 +356,6 @@ void main(List<String> args) async {
     trustAllCerts = await PlayerSettings.getTrustAllCerts();
   } catch (_) {}
 
-  _recordDuoLaunch('Dart preferences read');
-
   // Capture Flutter framework errors (widget build failures, etc.)
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
@@ -387,13 +375,6 @@ void main(List<String> args) async {
     } catch (_) {}
   }
 
-  _recordDuoLaunch('Dart splash released');
-  if (_duoLaunchTrace && AppPlatform.isIOS) {
-    widgetsBinding.addPostFrameCallback(
-      (_) => _recordDuoLaunch('Dart framework frame'),
-    );
-  }
-  _recordDuoLaunch('Dart runApp');
   runApp(
     MultiProvider(
       providers: [

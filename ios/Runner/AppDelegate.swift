@@ -46,7 +46,8 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    DuoLaunchTrace.shared.start()
+    // Clear the startup snapshots stored by the diagnostic builds.
+    UserDefaults.standard.removeObject(forKey: "AbsorbDuoBootTraceLatest")
     let options = launchOptions ?? [:]
     // Before the first scene connects, UIKit can report .background even for
     // a regular Home Screen launch. Let the scene or a headless callback
@@ -54,7 +55,6 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     let deferToPhoneScene = Self.isIPhoneDuo && options.isEmpty
     if deferToPhoneScene {
       deferredFlutterLaunchOptions = options
-      DuoLaunchTrace.shared.record("Flutter startup deferred to scene")
     } else {
       startFlutterEngine()
     }
@@ -166,7 +166,6 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     registerEpisodeCheckTask()
 
     let launched = deferToPhoneScene || super.application(application, didFinishLaunchingWithOptions: launchOptions)
-    DuoLaunchTrace.shared.record("App delegate completed")
     return launched
   }
 
@@ -183,11 +182,8 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
   }
 
   private func startFlutterEngine() {
-    let startedEngine = flutterEngine.run()
-    DuoLaunchTrace.shared.record("Flutter engine run returned \(startedEngine)")
-    DuoLaunchTrace.shared.attachDart(to: flutterEngine.binaryMessenger)
+    flutterEngine.run()
     GeneratedPluginRegistrant.register(with: flutterEngine)
-    DuoLaunchTrace.shared.record("Plugins registered")
   }
 
   func startDeferredFlutterIfNeeded(_ application: UIApplication) {
@@ -807,11 +803,9 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
         result(true)
       case "getGroupContainerPath":
         if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.gibby503.absorbduo") {
-          DuoLaunchTrace.shared.record("Widget app group available")
           NSLog("[WidgetDebug] getGroupContainerPath resolved: %@", url.path)
           result(url.path)
         } else {
-          DuoLaunchTrace.shared.record("Widget app group unavailable")
           NSLog("[WidgetDebug] getGroupContainerPath: containerURL returned nil - app group entitlement missing or misconfigured")
           result(nil)
         }
