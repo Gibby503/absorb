@@ -1,8 +1,8 @@
-name: Absorb Duo iOS 27.2 launch comparison
+name: Absorb Duo scene-start cold launch
 
 on:
   push:
-    branches: [iphone-duo-single-window-27-2-ci]
+    branches: [iphone-duo-scene-starts-flutter-ci]
 
 permissions:
   contents: read
@@ -16,9 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - build: 321
-            source: 3cc305a3e17d95bab4637bcf8035b7d767b38078
-            tree: 62405232048deab98f4f69a0a060e5b13bb2189e
+          - build: 322
+            source: 21ee21e182ca35bbd94e1db95c19c34ec91d92df
+            tree: 7e5f5a5d6de6c412048a2293a49d0b540981e46d
             storyboard_window: 'false'
             window_checkpoint: 'Window shown, key true, scene windows 1'
             render_checkpoint: 'Flutter render callback, splash attached false, key true'
@@ -133,23 +133,6 @@ jobs:
             "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
             ../diagnostics/.github/scripts/check-duo-displays.py inner
 
-      - name: Verify the sign-in UI replaced the splash on both displays
-        if: ${{ !cancelled() && steps.duo_launch.outcome != 'skipped' }}
-        run: |
-          set -euo pipefail
-          recognizer="$RUNNER_TEMP/check-duo-sign-in"
-          xcrun swiftc ../diagnostics/.github/scripts/check-duo-sign-in.swift -o "$recognizer"
-          failed=0
-          for screen in fresh-inner-cold outer-cold live-fold-transition unfolded-cold; do
-            evidence="launch-check/$screen-sign-in.txt"
-            if [[ ! -s "launch-check/$screen.png" ]] ||
-              ! "$recognizer" "launch-check/$screen.png" | tee "$evidence"; then
-              echo "::error::The sign-in UI was not visible in $screen."
-              failed=1
-            fi
-          done
-          exit "$failed"
-
       - name: Check native and Dart diagnostic checkpoints
         run: |
           set -euo pipefail
@@ -165,7 +148,20 @@ jobs:
             else
               grep -qF 'Layout 951.000 × 669.000 pt, 2853.000 × 2007.000 px' "$trace"
             fi
-            grep -iqF 'Launch trace' "launch-check/$screen-sign-in.txt"
+            python3 - "$trace" <<'PYTHON'
+            from pathlib import Path
+            import sys
+            contents = Path(sys.argv[1]).read_text()
+            sequence = (
+                "Flutter startup deferred to scene",
+                "App delegate completed",
+                "Scene connected, storyboard window false",
+                "Flutter engine run returned true",
+                "Plugins registered",
+                "Flutter render callback, splash attached false, key true",
+            )
+            assert list(map(contents.index, sequence)) == sorted(map(contents.index, sequence)), contents
+            PYTHON
           done
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

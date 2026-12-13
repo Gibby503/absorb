@@ -1,8 +1,8 @@
-name: Absorb Duo single-window native media check
+name: Absorb Duo scene-start native media check
 
 on:
   push:
-    branches: [iphone-duo-single-window-ci]
+    branches: [iphone-duo-scene-starts-flutter-ci]
 
 permissions:
   contents: read
@@ -19,9 +19,9 @@ jobs:
     timeout-minutes: 55
     env:
       ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
-      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
+      ABSORB_SOURCE_SHA: 21ee21e182ca35bbd94e1db95c19c34ec91d92df
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
     defaults:
       run:
@@ -43,10 +43,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
+          test "$(git rev-parse 'HEAD^{tree}')" = 7e5f5a5d6de6c412048a2293a49d0b540981e46d
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
@@ -55,7 +55,7 @@ jobs:
       - name: Boot a clean iOS simulator
         run: |
           set -euo pipefail
-          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone 18 Pro Max"))')"
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone Duo"))')"
           echo "MEDIA_SIMULATOR=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
 
@@ -141,11 +141,22 @@ jobs:
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all com.gibby503.absorbduo || true
           flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
             --dart-define=ABSORB_DUO_LAUNCH_TRACE=true --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
+          data_dir="$(xcrun simctl get_app_container "$MEDIA_SIMULATOR" com.gibby503.absorbduo data)"
+          python3 - "$data_dir/Library/Preferences/com.gibby503.absorbduo.plist" <<'PYTHON'
+          from pathlib import Path
+          import plistlib
+          import sys
+          trace = plistlib.loads(Path(sys.argv[1]).read_bytes())["AbsorbDuoBootTraceLatest"]
+          text = "\n".join(trace)
+          assert text.index("Flutter startup deferred to scene") < text.index("Scene connected")
+          assert text.index("Scene connected") < text.index("Flutter engine run returned true")
+          Path("media-check/launch-trace.txt").write_text(text + "\n")
+          PYTHON
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-321-media-restore-${{ matrix.restore }}
+          name: Absorb-Duo-322-media-restore-${{ matrix.restore }}
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7

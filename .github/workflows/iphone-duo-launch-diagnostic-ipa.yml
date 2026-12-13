@@ -1,8 +1,8 @@
-name: Absorb Duo single-window device IPA
+name: Absorb Duo scene-start device IPA
 
 on:
   push:
-    branches: [iphone-duo-single-window-ci]
+    branches: [iphone-duo-scene-starts-flutter-ci]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     env:
-      ABSORB_SOURCE_SHA: 3cc305a3e17d95bab4637bcf8035b7d767b38078
+      ABSORB_SOURCE_SHA: 21ee21e182ca35bbd94e1db95c19c34ec91d92df
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 62405232048deab98f4f69a0a060e5b13bb2189e
+          test "$(git rev-parse 'HEAD^{tree}')" = 7e5f5a5d6de6c412048a2293a49d0b540981e46d
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
@@ -79,7 +79,7 @@ jobs:
           podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
           PY
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-codesign --no-pub --build-number=321 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
+          flutter build ios --release --no-codesign --no-pub --build-number=322 --dart-define=ABSORB_DUO_LAUNCH_TRACE=true
 
       - name: Verify device app and package IPA
         run: |
@@ -106,7 +106,7 @@ jobs:
           minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
           sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
           platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
-          test "$build" = 321
+          test "$build" = 322
           test "$bundle" = com.gibby503.absorbduo
           test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "Absorb Duo"
@@ -124,7 +124,7 @@ jobs:
           stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
           mkdir -p "$dist" "$stage/Payload"
           ditto "$app" "$stage/Payload/Runner.app"
-          ipa="Absorb-Duo-Single-Window-$version-$build.ipa"
+          ipa="Absorb-Duo-Scene-Startup-$version-$build.ipa"
           (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
           unzip -tq "$dist/$ipa"
           unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
@@ -139,7 +139,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Absorb-Duo-321-single-window-unsigned
+          name: Absorb-Duo-322-scene-startup-unsigned
           path: dist/
           if-no-files-found: error
           compression-level: 0
