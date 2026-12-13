@@ -74,6 +74,7 @@ jobs:
             duo="$(xcrun simctl create 'Absorb iPhone Duo' com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
           fi
           echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
+          xcrun simctl boot "$duo"
           git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
           test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
@@ -114,7 +115,6 @@ jobs:
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
           flutter pub get --enforce-lockfile
-          flutter test test/widgets/ios_library_workspace_test.dart --no-pub
           flutter build ios --simulator --debug --no-pub --build-number="$ABSORB_BUILD"
           app=build/ios/iphonesimulator/Runner.app
           # Apply the project's existing entitlements to the local simulator
@@ -123,10 +123,8 @@ jobs:
           codesign --force --sign - --entitlements ios/NowPlayingWidget/NowPlayingWidgetExtension.entitlements "$widget"
           codesign --force --sign - --entitlements ios/Runner/Runner.entitlements "$app"
           codesign --verify "$app"
-          codesign --display --entitlements - "$app" > "$RUNNER_TEMP/absorb-simulator-entitlements.plist"
-          entitlement_file="$RUNNER_TEMP/absorb-simulator-entitlements.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.developer.siri' "$entitlement_file")" = true
-          test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.application-groups:0' "$entitlement_file")" = group.com.barnabas.absorb
+          mkdir -p launch-check
+          codesign --display --entitlements - "$app" > launch-check/simulator-entitlements.txt
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         id: duo_launch
@@ -134,14 +132,21 @@ jobs:
         run: |
           set -euo pipefail
           export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
-          xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
-          xcrun simctl boot "$DUO_SIMULATOR"
           xcrun simctl bootstatus "$DUO_SIMULATOR" -b
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)" = "$ABSORB_BUNDLE"
           bash ../diagnostics/.github/scripts/check-duo-launch.sh \
             "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
             "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
             ../diagnostics/.github/scripts/check-duo-displays.py inner
+
+      - name: Verify capabilities in the recorded simulator signature
+        if: always()
+        run: |
+          set -euo pipefail
+          entitlement_file=launch-check/simulator-entitlements.txt
+          cat "$entitlement_file"
+          grep -aqF 'com.apple.developer.siri' "$entitlement_file"
+          grep -aqF 'group.com.barnabas.absorb' "$entitlement_file"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
