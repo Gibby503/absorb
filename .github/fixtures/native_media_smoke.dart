@@ -418,6 +418,8 @@ void main() {
         await readLocation(tester);
         await player.pause();
         debugPrint('[NativeSmoke] EPUB read-along kept playing on both screens');
+        await closeReader(tester);
+        debugPrint('[NativeSmoke] EPUB reader closed safely with read-along enabled');
       } finally {
         FlutterError.onError = bindingErrorHandler;
       }
