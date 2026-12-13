@@ -1,0 +1,121 @@
+name: Absorb Duo early launch state probe
+
+on:
+  push:
+    branches: [iphone-duo-launch-state-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.repository == 'Gibby503/absorb'
+    runs-on: xcode-27
+    timeout-minutes: 24
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Inspect launch state on the unfolded iOS 27.2 Duo
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
+          sim="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"][sys.argv[1]] if d["name"]=="iPhone Duo"))' "$runtime")"
+          xcrun simctl boot "$sim"
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
+          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+
+          app="$RUNNER_TEMP/DuoLaunchState.app"
+          mkdir -p "$app" policy-check
+          python3 - "$app/Info.plist" <<'PYTHON'
+          import plistlib
+          import sys
+          from pathlib import Path
+          Path(sys.argv[1]).write_bytes(plistlib.dumps({
+              "CFBundleName": "DuoLaunchState",
+              "CFBundleIdentifier": "com.gibby503.duolaunchstate.probe",
+              "CFBundleExecutable": "DuoLaunchState",
+              "CFBundlePackageType": "APPL",
+              "CFBundleVersion": "1",
+              "CFBundleShortVersionString": "1.0",
+              "MinimumOSVersion": "15.0",
+              "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+              "UILaunchScreen": {},
+              "UIApplicationSceneManifest": {
+                  "UIApplicationSupportsMultipleScenes": False,
+                  "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [
+                      {"UISceneConfigurationName": "Probe", "UISceneDelegateClassName": "DuoLaunchState.ProbeSceneDelegate"}
+                  ]},
+              },
+              "UISupportedInterfaceOrientations": [
+                  "UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+                  "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight",
+              ],
+          }))
+          PYTHON
+          (
+            export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+            sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+            xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target arm64-apple-ios15.0-simulator \
+              -parse-as-library -module-name DuoLaunchState \
+              .github/fixtures/duo-launch-probe/LaunchStateProbe.swift -o "$app/DuoLaunchState"
+          )
+          codesign --force --sign - "$app"
+          xcrun simctl bootstatus "$sim" -b
+          hinge() { bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$sim" "$@"; }
+          hinge close
+          hinge orient portrait
+          hinge sweep 0 180 2
+          sleep 5
+          hinge posture --json > policy-check/inner-posture.json
+          python3 .github/scripts/check-duo-displays.py policy-check/inner-posture.json inner
+
+          bundle=com.gibby503.duolaunchstate.probe
+          for mode in default child-env launchctl-env; do
+            xcrun simctl uninstall "$sim" "$bundle" 2>/dev/null || true
+            xcrun simctl install "$sim" "$app"
+            if [[ "$mode" == child-env ]]; then
+              SIMCTL_CHILD_SIMULATOR_MODEL_IDENTIFIER=iPhone19,4 xcrun simctl launch "$sim" "$bundle"
+            elif [[ "$mode" == launchctl-env ]]; then
+              xcrun simctl spawn "$sim" launchctl setenv SIMULATOR_MODEL_IDENTIFIER iPhone19,4
+              xcrun simctl launch "$sim" "$bundle"
+            else
+              xcrun simctl launch "$sim" "$bundle"
+            fi
+            data="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
+            python3 - "$data/Library/Preferences/$bundle.plist" "policy-check/$mode.json" <<'PYTHON'
+          import json
+          import plistlib
+          import sys
+          import time
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          for _ in range(30):
+              try:
+                  snapshot = plistlib.loads(path.read_bytes())["LaunchPolicy"]
+              except (OSError, KeyError, plistlib.InvalidFileException):
+                  time.sleep(1)
+              else:
+                  value = json.dumps(snapshot, indent=2)
+                  Path(sys.argv[2]).write_text(value + "\n")
+                  print(sys.argv[2], value)
+                  break
+          else:
+              sys.exit("The launch state probe did not write its report")
+          PYTHON
+            xcrun simctl terminate "$sim" "$bundle"
+          done
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: Absorb-Duo-launch-policy
+          path: policy-check/
+          if-no-files-found: warn
+          retention-days: 7
