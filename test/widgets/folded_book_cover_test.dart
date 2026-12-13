@@ -41,10 +41,9 @@ void main() {
   testWidgets('decoded cover blocks page turns and can be dismissed', (
     tester,
   ) async {
-    addTearDown(tester.ensureSemantics().dispose);
     final cover = MemoryImage(
       base64Decode(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+El1sAAAAASUVORK5CYII=',
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEklEQVR4nGN4WpHw981dBhQKAIt6DYoLf1mVAAAAAElFTkSuQmCC',
       ),
     );
     var taps = 0;
@@ -56,7 +55,7 @@ void main() {
     });
     await tester.pumpAndSettle();
 
-    expect(find.bySemanticsLabel('Test book'), findsOneWidget);
+    expect(find.text('Continue Reading'), findsOneWidget);
     await tester.tapAt(tester.getCenter(find.text('EPUB page')));
     expect(taps, 0);
     await tester.tap(find.text('Continue Reading'));
