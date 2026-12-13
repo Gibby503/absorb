@@ -1,0 +1,141 @@
+name: Absorb folded cover Duo cold launches
+
+on:
+  push:
+    branches: [iphone-duo-folded-cover-verification]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Gibby503/absorb'
+    name: iOS 27.2 Duo build ${{ matrix.build }}
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: duo
+            source: c8c4ace21970c602dc5b3cff8f8efa74d42dce3b
+            tree: 1586c23770b74017aa4a638d1e351bda26afbd70
+            build: 325
+            bundle: com.gibby503.absorbduo
+    timeout-minutes: 55
+    env:
+      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+      ABSORB_SOURCE_SHA: ${{ matrix.source }}
+      ABSORB_SOURCE_TREE: ${{ matrix.tree }}
+      ABSORB_BUILD: ${{ matrix.build }}
+      ABSORB_BUNDLE: ${{ matrix.bundle }}
+      DUO_SIMULATOR_XCODE: /Applications/Xcode_27.2.app/Contents/Developer
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+
+    defaults:
+      run:
+        working-directory: source
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: diagnostics
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.ABSORB_SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+
+      - name: Verify source and install Flutter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
+          test "$(cat .flutter-version)" = 3.47.0
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Find a real Duo simulator and pin the hinge tool
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
+          xcodebuild -version
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
+          # CoreSimulator publishes a separate 27.2 runtime for model iPhone19,4.
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
+          duo="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for d in json.load(sys.stdin)["devices"].get(sys.argv[1], []) if d["name"] == "iPhone Duo"), ""))' "$runtime")"
+          if [[ -z "$duo" ]]; then
+            duo="$(xcrun simctl create 'Absorb iPhone Duo' com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
+          fi
+          echo "DUO_SIMULATOR=$duo" >> "$GITHUB_ENV"
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
+          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+
+      - name: Seed the upstream OrderedSet pod metadata
+        run: bash ../diagnostics/.github/scripts/seed-ordered-set-spec.sh
+
+      - name: Build the reviewed app for arm64 simulators
+        run: |
+          set -euo pipefail
+          # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
+          python3 - <<'PY'
+          from pathlib import Path
+          podfile = Path("ios/Podfile")
+          original = podfile.read_text()
+          placeholder = "# platform :ios, '13.0'"
+          assert original.count(placeholder) == 1
+          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
+          assert original.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              # The Whisper pod vendors the Apple ARM backend and excludes x86 sources.
+              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+          PY
+          for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
+            printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
+          done
+          flutter pub get --enforce-lockfile
+          flutter test test/widgets/ios_library_workspace_test.dart test/widgets/folded_book_cover_test.dart --no-pub
+          flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD"
+
+      - name: Verify fresh inner launch, cover launch, and live fold and relaunch
+        id: duo_launch
+        timeout-minutes: 38
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$DUO_SIMULATOR_XCODE"
+          xcrun simctl shutdown "$DUO_SIMULATOR" 2>/dev/null || true
+          xcrun simctl boot "$DUO_SIMULATOR"
+          xcrun simctl bootstatus "$DUO_SIMULATOR" -b
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/ios/iphonesimulator/Runner.app/Info.plist)" = "$ABSORB_BUNDLE"
+          bash ../diagnostics/.github/scripts/check-duo-launch.sh \
+            "$DUO_SIMULATOR" build/ios/iphonesimulator/Runner.app \
+            "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" \
+            ../diagnostics/.github/scripts/check-duo-displays.py inner
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: Absorb-Duo-ios27.2-launch-${{ matrix.build }}
+          path: source/launch-check/
+          if-no-files-found: warn
+          retention-days: 7
