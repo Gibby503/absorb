@@ -1,8 +1,8 @@
-name: Absorb trace-free Duo cold launches
+name: Absorb review cold launch with simulator entitlements
 
 on:
   push:
-    branches: [iphone-duo-trace-free-verification]
+    branches: [iphone-duo-upstream-launch-verification]
 
 permissions:
   contents: read
@@ -16,11 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: duo
-            source: f62a10277dde2e5efe48187d8ab3715a765f532e
-            tree: 4904d34de861055bf2aac1d83a6bdac6a6e06503
-            build: 324
-            bundle: com.gibby503.absorbduo
           - variant: review
             source: c18cda59045df6d5dd7974ec037cfb4abfed462d
             tree: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
@@ -120,7 +115,13 @@ jobs:
           done
           flutter pub get --enforce-lockfile
           flutter test test/widgets/ios_library_workspace_test.dart --no-pub
-          flutter build ios --simulator --debug --no-codesign --no-pub --build-number="$ABSORB_BUILD"
+          flutter build ios --simulator --debug --no-pub --build-number="$ABSORB_BUILD"
+          app=build/ios/iphonesimulator/Runner.app
+          codesign --verify "$app"
+          codesign --display --entitlements :- "$app" > "$RUNNER_TEMP/absorb-simulator-entitlements.plist"
+          entitlement_file="$RUNNER_TEMP/absorb-simulator-entitlements.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.developer.siri' "$entitlement_file")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.application-groups:0' "$entitlement_file")" = group.com.barnabas.absorb
 
       - name: Verify fresh inner launch, cover launch, and live fold and relaunch
         id: duo_launch
@@ -140,7 +141,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-ios27.2-launch-${{ matrix.build }}
+          name: Absorb-Duo-ios27.2-launch-${{ matrix.build }}-sim-signed
           path: source/launch-check/
           if-no-files-found: warn
           retention-days: 7

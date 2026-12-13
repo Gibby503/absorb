@@ -14,6 +14,11 @@ collect_logs() {
   xcrun simctl spawn "$device" log show --style compact --last 20m \
     --predicate "process == \"Runner\" OR ((process == \"SpringBoard\" OR process == \"runningboardd\") AND (eventMessage CONTAINS \"$bundle\" OR eventMessage CONTAINS[c] \"hinge\"))" \
     > launch-check/simulator.log 2>&1 || true
+  for directory in "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Logs/CrashReporter"; do
+    for report in "$directory"/Runner*.ips; do
+      if [[ -f "$report" ]]; then cp "$report" launch-check/; fi
+    done
+  done
 }
 trap collect_logs EXIT
 
