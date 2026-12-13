@@ -1,0 +1,179 @@
+name: Absorb review on both Duo displays
+
+on:
+  push:
+    branches: [iphone-duo-review-posture-tests]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Gibby503/absorb'
+    strategy:
+      fail-fast: false
+      matrix:
+        posture: [inner, outer]
+    name: Absorb review ${{ matrix.posture }} cold launch
+    runs-on: xcode-27
+    timeout-minutes: 55
+    env:
+      ABSORB_TEST_POSTURE: ${{ matrix.posture }}
+      ABSORB_SOURCE_SHA: c18cda59045df6d5dd7974ec037cfb4abfed462d
+      ABSORB_SOURCE_TREE: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
+      ABSORB_BUNDLE: com.barnabas.absorb
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+    defaults:
+      run:
+        working-directory: source
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: diagnostics
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.ABSORB_SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+
+      - name: Verify source and install Flutter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
+          test "$(cat .flutter-version)" = 3.47.0
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Boot a clean iOS simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone Duo"))')"
+          echo "MEDIA_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+
+      - name: Seed the upstream OrderedSet pod metadata
+        run: bash ../diagnostics/.github/scripts/seed-ordered-set-spec.sh
+
+      - name: Prepare the test entry point and arm64 dependencies
+        run: |
+          set -euo pipefail
+          # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
+          python3 - <<'PY'
+          from pathlib import Path
+          podfile = Path("ios/Podfile")
+          original = podfile.read_text()
+          placeholder = "# platform :ios, '13.0'"
+          assert original.count(placeholder) == 1
+          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
+          assert original.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              # The Whisper pod vendors the Apple ARM backend and excludes x86 sources.
+              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+          PY
+          for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
+            printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
+          done
+          mkdir -p integration_test
+          cp ../diagnostics/.github/fixtures/review_posture_smoke.dart integration_test/review_posture_smoke_test.dart
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("pubspec.yaml")
+          source = file.read_text()
+          file.write_text(source.replace("dev_dependencies:\n", "dev_dependencies:\n  integration_test:\n    sdk: flutter\n"))
+          PY
+          flutter pub get
+
+      - name: Launch the normally built app and capture the active display
+        timeout-minutes: 42
+        run: |
+          set -euo pipefail
+          mkdir -p launch-check
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
+          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+          hinge() { bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$MEDIA_SIMULATOR" "$@"; }
+          verify_posture() {
+            local label="$1" expected="$2"
+            local file="launch-check/$label-posture.json"
+            hinge posture --json > "$file"
+            python3 ../diagnostics/.github/scripts/check-duo-displays.py "$file" "$expected"
+          }
+          unfold() {
+            hinge sweep 0 180 2
+            sleep 3
+          }
+          xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
+          xcrun simctl uninstall "$MEDIA_SIMULATOR" "$ABSORB_BUNDLE" 2>/dev/null || true
+          hinge close
+          hinge orient portrait
+          inner=false
+          if [[ "$ABSORB_TEST_POSTURE" == inner ]]; then
+            unfold
+            inner=true
+          fi
+          verify_posture before-launch "$ABSORB_TEST_POSTURE"
+
+          capture_when_ready() {
+            local label="$1" expected="$2" dir="" marker="" display
+            for attempt in $(seq 1 700); do
+              dir="$(xcrun simctl get_app_container "$MEDIA_SIMULATOR" "$ABSORB_BUNDLE" data 2>/dev/null || true)"
+              marker="$dir/Documents/duo-posture-smoke/$label"
+              if [[ -n "$dir" && -f "$marker.ready" ]]; then
+                display="$(verify_posture "$label" "$expected")"
+                xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display="$display" "launch-check/$label.png"
+                cat "$marker.ready"
+                touch "$marker.captured"
+                return
+              fi
+              sleep 3
+            done
+            echo "Never received the screenshot marker for $label" >&2
+            return 1
+          }
+          capture_app() {
+            if [[ "$ABSORB_TEST_POSTURE" == inner ]]; then
+              capture_when_ready fresh-inner-cold inner
+            else
+              capture_when_ready outer-cold outer
+              unfold
+              capture_when_ready live-fold-transition inner
+            fi
+          }
+          capture_app &
+          capture_pid=$!
+          trap 'kill "$capture_pid" 2>/dev/null || true' EXIT
+          flutter test integration_test/review_posture_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+            --dart-define="ABSORB_TEST_INNER=$inner" | tee launch-check/test.log
+          wait "$capture_pid"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: Absorb-review-${{ matrix.posture }}-launch
+          path: source/launch-check/
+          if-no-files-found: warn
+          retention-days: 7
