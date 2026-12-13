@@ -198,7 +198,7 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
     _ = super.application(application, didFinishLaunchingWithOptions: options)
   }
 
-  func application(
+  override func application(
     _ application: UIApplication,
     configurationForConnecting session: UISceneSession,
     options: UIScene.ConnectionOptions
