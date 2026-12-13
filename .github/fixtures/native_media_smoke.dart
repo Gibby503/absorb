@@ -13,6 +13,7 @@ import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const server = 'http://127.0.0.1:8765';
 const epubId = 'f91d5f43-1d0a-4080-86ef-043c089bd001';
@@ -142,6 +143,10 @@ void main() {
     'Native playback and EPUB resume after ${restore ? 'backup restore' : 'clean sign-in'}',
     (tester) async {
       expect(Platform.isIOS, isTrue);
+      // Exercise media after the fixture user has dismissed the stock Siri
+      // prompt. SpringBoard alerts are outside Flutter's test hit testing.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('siri_auth_asked', true);
       final bindingErrorHandler = FlutterError.onError;
       final dispatcherErrorHandler = PlatformDispatcher.instance.onError;
       final signIn = find.byType(LoginScreen);

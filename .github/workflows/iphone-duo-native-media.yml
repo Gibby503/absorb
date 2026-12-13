@@ -1,8 +1,8 @@
-name: Absorb trace-free native media
+name: Absorb review media after Siri prompt
 
 on:
   push:
-    branches: [iphone-duo-trace-free-verification]
+    branches: [iphone-duo-upstream-media-verification]
 
 permissions:
   contents: read
@@ -14,12 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         restore: ["false", "true"]
-        variant: [duo, review]
+        variant: [review]
         include:
-          - variant: duo
-            source: f62a10277dde2e5efe48187d8ab3715a765f532e
-            tree: 4904d34de861055bf2aac1d83a6bdac6a6e06503
-            bundle: com.gibby503.absorbduo
           - variant: review
             source: c18cda59045df6d5dd7974ec037cfb4abfed462d
             tree: 58a756af0d3aa6fc0f781e4a0521a10dc358cde3
