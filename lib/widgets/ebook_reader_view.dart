@@ -1709,7 +1709,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     _rememberSpot(EbookSpotReason.closed);
     _readingTimer?.cancel();
     if (_logReading) unawaited(_sendReadingTime(closing: true));
-    _stopReadAlong();
+    _stopReadAlong(disposing: true);
     _speedToast?.dismiss();
     _autoScrollSleepTimer?.cancel();
     if (_autoScroll) unawaited(_autoScrollStopJs());
@@ -6688,7 +6688,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     );
   }
 
-  void _stopReadAlong() {
+  void _stopReadAlong({bool disposing = false}) {
     _readAlongTimer?.cancel();
     _readAlongTimer = null;
     _flushEbookPush();
@@ -6726,10 +6726,9 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     _readAlongBrowsing = false;
     _readAlongGateArmed = false;
     _readAlongGateWaiting = false;
-    if (_readAlongPrep != null) {
-      _readAlongPrep = null;
-      if (mounted) setState(() {});
-    }
+    final needsRebuild = _readAlongPrep != null || _readAlongOn;
+    _readAlongPrep = null;
+    _readAlongOn = false;
     // Leaving during the wait: put playback back the way it was found, or
     // the book sits paused with nothing on screen to say why.
     if (_readAlongGatePaused) {
@@ -6746,7 +6745,8 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
       LyricsService.instance.disable();
       _readAlongStartedPipeline = false;
     }
-    if (mounted && _readAlongOn) setState(() => _readAlongOn = false);
+    // Flutter may still report mounted while dispose is unmounting this view.
+    if (!disposing && mounted && needsRebuild) setState(() {});
   }
 
   Future<void> _readAlongTick() async {
