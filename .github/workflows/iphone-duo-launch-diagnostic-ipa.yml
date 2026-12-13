@@ -17,9 +17,9 @@ jobs:
       matrix:
         include:
           - variant: duo
-            source: 9da0cc635f7ae2fc7cf5e59e50dffb2a6a7bc6af
-            tree: 502a8596b8a2407cf63977a3957fbbf1e2bb2279
-            build: 325
+            source: 01815cfde28a253a8fdc267ee3838e0f8bea2c20
+            tree: e17dcd7275c360387f6f89a1b2ca593040db5996
+            build: 326
             bundle: com.gibby503.absorbduo
             name: Absorb Duo
             slug: Absorb-Duo
