@@ -48,9 +48,10 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
   ) -> Bool {
     DuoLaunchTrace.shared.start()
     let options = launchOptions ?? [:]
-    // An engine started before UIKit connects the Duo's phone scene can
-    // miss the initial display-link retarget. Keep headless launches early.
-    let deferToPhoneScene = Self.isIPhoneDuo && application.applicationState == .inactive && options.isEmpty
+    // Before the first scene connects, UIKit can report .background even for
+    // a regular Home Screen launch. Let the scene or a headless callback
+    // start the engine when there are no application launch options.
+    let deferToPhoneScene = Self.isIPhoneDuo && options.isEmpty
     if deferToPhoneScene {
       deferredFlutterLaunchOptions = options
       DuoLaunchTrace.shared.record("Flutter startup deferred to scene")
@@ -209,6 +210,19 @@ let flutterEngine = FlutterEngine(name: "SharedEngine", project: nil, allowHeadl
       startDeferredFlutterIfNeeded(application)
     }
     return session.configuration
+  }
+
+  override func application(
+    _ application: UIApplication,
+    handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    startDeferredFlutterIfNeeded(application)
+    super.application(
+      application,
+      handleEventsForBackgroundURLSession: identifier,
+      completionHandler: completionHandler
+    )
   }
 
   /// Siri's "Play <book> on Absorb" runs here in the app process (in-app
