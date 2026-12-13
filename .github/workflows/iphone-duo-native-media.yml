@@ -2,7 +2,7 @@ name: Absorb Duo scene-start native media check
 
 on:
   push:
-    branches: [iphone-duo-scene-starts-flutter-ci]
+    branches: [iphone-duo-scene-startup-cold-verify]
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 55
     env:
       ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
-      ABSORB_SOURCE_SHA: 21ee21e182ca35bbd94e1db95c19c34ec91d92df
+      ABSORB_SOURCE_SHA: 7e94db8449cd806736c07a50a85f1ac92f72eeea
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = 7e5f5a5d6de6c412048a2293a49d0b540981e46d
+          test "$(git rev-parse 'HEAD^{tree}')" = f7aaff5f2deebfa9124ca142c1e4b29a65f232c4
           test "$(cat .flutter-version)" = 3.47.0
           xcodebuild -version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
