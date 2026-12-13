@@ -2,7 +2,7 @@ name: Absorb Duo scene-start cold launch
 
 on:
   push:
-    branches: [iphone-duo-scene-starts-flutter-ci]
+    branches: [iphone-duo-scene-startup-cold-verify]
 
 permissions:
   contents: read
@@ -148,20 +148,7 @@ jobs:
             else
               grep -qF 'Layout 951.000 × 669.000 pt, 2853.000 × 2007.000 px' "$trace"
             fi
-            python3 - "$trace" <<'PYTHON'
-            from pathlib import Path
-            import sys
-            contents = Path(sys.argv[1]).read_text()
-            sequence = (
-                "Flutter startup deferred to scene",
-                "App delegate completed",
-                "Scene connected, storyboard window false",
-                "Flutter engine run returned true",
-                "Plugins registered",
-                "Flutter render callback, splash attached false, key true",
-            )
-            assert list(map(contents.index, sequence)) == sorted(map(contents.index, sequence)), contents
-            PYTHON
+            python3 ../diagnostics/.github/scripts/check-duo-deferred-startup.py "$trace"
           done
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
