@@ -1,0 +1,139 @@
+name: Absorb Duo shared launch isolation
+
+on:
+  push:
+    branches: [iphone-duo-launch-isolation-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  probes:
+    if: github.repository == 'Gibby503/absorb'
+    runs-on: xcode-27
+    timeout-minutes: 48
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVICE_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Select and boot the iOS 27.2 iPhone Duo
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
+          sim="$(xcrun simctl list devices available -j | python3 -c 'import json, os, sys; print(next(d["udid"] for d in json.load(sys.stdin)["devices"][os.environ["DEVICE_RUNTIME"]] if d["name"] == "iPhone Duo"))')"
+          echo "DEVICE=$sim" >> "$GITHUB_ENV"
+          xcrun simctl boot "$sim"
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
+          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
+
+      - name: Build minimal UIKit and shared-engine Flutter apps
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$GITHUB_WORKSPACE/.github/fixtures/duo-launch-probe"
+          native="$RUNNER_TEMP/duo-native-probe"
+          flutter_app="$RUNNER_TEMP/duo-flutter-probe"
+          derived="$RUNNER_TEMP/duo-derived"
+          mkdir -p "$native" probe-evidence
+          cp "$fixture"/{NativeProbe.swift,ColdLaunchTests.swift,make-native-project.rb} "$native/"
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          flutter="$RUNNER_TEMP/flutter/bin/flutter"
+          "$flutter" --version
+          "$flutter" create --no-pub --platforms=ios --project-name duo_flutter_probe --org com.gibby503 "$flutter_app"
+          python3 "$fixture/prepare.py" "$fixture" "$native" "$flutter_app"
+
+          if ! ruby -e 'require "xcodeproj"' 2>/dev/null; then
+            gem install --no-document --install-dir "$RUNNER_TEMP/duo-gems" xcodeproj -v 1.27.0
+            export GEM_PATH="$RUNNER_TEMP/duo-gems:$(gem env gempath)"
+          fi
+          (cd "$native" && ruby make-native-project.rb)
+          xcodebuild build-for-testing -project "$native/DuoLaunchProbes.xcodeproj" \
+            -scheme DuoLaunchProbes -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 \
+            > probe-evidence/uikit-build.log 2>&1 || { tail -n 90 probe-evidence/uikit-build.log; exit 1; }
+
+          # The two compared IPAs use Flutter 3.47.0. Keep the fork's application SDK for the Flutter probe.
+          (
+            export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+            test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+            cd "$flutter_app"
+            "$flutter" pub get
+            "$flutter" build ios --simulator --debug --no-codesign --no-pub
+          ) > probe-evidence/flutter-build.log 2>&1 || { tail -n 90 probe-evidence/flutter-build.log; exit 1; }
+
+          test -f "$derived/Build/Products/Debug-iphonesimulator/DuoNativeProbe.app/Info.plist"
+          test -f "$flutter_app/build/ios/iphonesimulator/Runner.app/Info.plist"
+          echo "PROBE_DERIVED=$derived" >> "$GITHUB_ENV"
+          echo "FLUTTER_PROBE_APP=$flutter_app/build/ios/iphonesimulator/Runner.app" >> "$GITHUB_ENV"
+
+      - name: Cold-launch both probes from the Home Screen
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$DEVICE" -b
+          native="$PROBE_DERIVED/Build/Products/Debug-iphonesimulator/DuoNativeProbe.app"
+          xcrun simctl install "$DEVICE" "$native"
+          xcrun simctl install "$DEVICE" "$FLUTTER_PROBE_APP"
+          hinge() { bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DEVICE" "$@"; }
+
+          settings=( "$PROBE_DERIVED"/Build/Products/*.xctestrun )
+          test "${#settings[@]}" = 1
+          test -f "${settings[0]}"
+          failed=0
+          for screen in inner outer; do
+            hinge close
+            hinge orient portrait
+            if [[ "$screen" == inner ]]; then
+              hinge sweep 0 180 2
+            fi
+            sleep 5
+            hinge posture --json > "probe-evidence/$screen-before.json"
+            display="$(python3 .github/scripts/check-duo-displays.py "probe-evidence/$screen-before.json" "$screen")"
+            xcrun simctl io "$DEVICE" screenshot --display="$display" "probe-evidence/$screen-before.png"
+
+            result="$GITHUB_WORKSPACE/probe-evidence/$screen.xcresult"
+            if ! xcodebuild test-without-building -xctestrun "${settings[0]}" \
+              -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO \
+              -resultBundlePath "$result" > "probe-evidence/$screen-suite.log" 2>&1; then
+              failed=1
+              tail -n 85 "probe-evidence/$screen-suite.log"
+            fi
+            if [[ -d "$result" ]]; then
+              xcrun xcresulttool export attachments --path "$result" \
+                --output-path "probe-evidence/$screen-attachments" || true
+            fi
+            grep -F 'DUO_PROBE_' "probe-evidence/$screen-suite.log" || true
+            hinge posture --json > "probe-evidence/$screen-after.json"
+            python3 .github/scripts/check-duo-displays.py "probe-evidence/$screen-after.json" "$screen" >/dev/null
+
+            # A direct cold launch retains useful visual evidence if XCTest cannot tap the icon.
+            if ! grep -qF 'DUO_PROBE_READY com.gibby503.duolaunchprobe.native' "probe-evidence/$screen-suite.log" ||
+               ! grep -qF 'DUO_PROBE_READY com.gibby503.duolaunchprobe.flutter' "probe-evidence/$screen-suite.log"; then
+              for variant in native flutter; do
+                xcrun simctl launch --terminate-running-process "$DEVICE" "com.gibby503.duolaunchprobe.$variant" || true
+                sleep 18
+                xcrun simctl io "$DEVICE" screenshot --display="$display" \
+                  "probe-evidence/$screen-$variant-direct.png" || true
+                xcrun simctl terminate "$DEVICE" "com.gibby503.duolaunchprobe.$variant" || true
+              done
+            fi
+          done
+          exit "$failed"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: Absorb-Duo-shared-launch-probes
+          path: probe-evidence/
+          if-no-files-found: warn
+          retention-days: 7
