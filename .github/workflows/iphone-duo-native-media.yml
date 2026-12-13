@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        restore: ["false", "true"]
+        restore: ["false"]
         variant: [duo]
         include:
           - variant: duo

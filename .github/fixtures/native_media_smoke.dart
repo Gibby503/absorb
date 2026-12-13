@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:absorb/main.dart' as app;
+import 'package:absorb/providers/library_provider.dart';
 import 'package:absorb/screens/app_shell.dart';
 import 'package:absorb/screens/login_screen.dart';
 import 'package:absorb/services/audio_player_service.dart';
@@ -14,6 +15,7 @@ import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const server = 'http://127.0.0.1:8765';
@@ -420,6 +422,16 @@ void main() {
         debugPrint('[NativeSmoke] EPUB read-along kept playing on both screens');
         await closeReader(tester);
         debugPrint('[NativeSmoke] EPUB reader closed safely with read-along enabled');
+        // Closing the reader wakes the live library. Let its in-flight work
+        // finish before the test binding disposes the entire application.
+        final library = tester.element(shell).read<LibraryProvider>();
+        await library.loadPersonalizedView().timeout(const Duration(seconds: 30));
+        await Future.wait([
+          library.loadPlaylists(),
+          library.loadCollections(),
+        ]).timeout(const Duration(seconds: 30));
+        await tester.pump();
+        expect(shell, findsOneWidget);
       } finally {
         FlutterError.onError = bindingErrorHandler;
       }
