@@ -28,6 +28,7 @@ const epubId = 'f91d5f43-1d0a-4080-86ef-043c089bd001';
 const itemId = 'f91d5f43-1d0a-4080-86ef-043c089bd002';
 const narratedId = 'f91d5f43-1d0a-4080-86ef-043c089bd004';
 const restore = bool.fromEnvironment('ABSORB_SMOKE_RESTORE');
+const testDuo = bool.fromEnvironment('ABSORB_SMOKE_DUO', defaultValue: true);
 const coverPreference = 'ereader_show_cover_when_folded';
 
 class _BackupPicker extends FilePicker {
@@ -219,6 +220,37 @@ Future<void> startSizeCapture(WidgetTester tester) async {
   ), isTrue);
 }
 
+void expectSafeDiagnosticValue(Object? value) {
+  const keys = {
+    'capture', 'iOS', 'start', 'copy', 'reader', 'displayPx', 'displayScale',
+    'folded', 'baseFontPx', 'sideMarginPx', 'scroll', 'spread', 'sentenceView',
+    'readAlong', 'schema', 'screen', 'events', 'kind', 'paint', 'rangesSupported',
+    'samples', 'phase', 'ms', 'host', 'section', 'frame', 'tracked', 'nearby',
+    'body', 'inkActive', 'layout', 'visual', 'dpr', 'rects', 'ancestors', 'tag',
+    'px', 'linePx', 'weight', 'spacingPx', 'italic', 'adjust', 'zoom',
+    'transformed', 'inlineSize', 'wrapper', 'entering', 'narrationMark',
+  };
+  const labels = {
+    'Absorb Duo Read Along size', 'auto', 'none', 'always', 'transcript-sentence',
+    'transcript-word', 'embedded-narration', 'classic', 'ink', 'ink-requested',
+    'underline', 'before', 'inserted', 'next-frame', 'settled', 'cleared',
+    'at-copy', 'html', 'body', 'div', 'p', 'span', 'em', 'i', 'b', 'strong',
+    'a', 'li', 'td', 'blockquote', 'section', 'article', 'ruby', 'rt', 'h1',
+    'h2', 'h3', 'h4', 'h5', 'h6', 'absorb-highlight', 'other',
+  };
+  if (value is Map) {
+    expect(value.keys.every(keys.contains), isTrue, reason: 'Unexpected clipboard fields');
+    value.values.forEach(expectSafeDiagnosticValue);
+  } else if (value is List) {
+    value.forEach(expectSafeDiagnosticValue);
+  } else if (value is String) {
+    expect(labels.contains(value) || RegExp(r'^\d+\.\d+(?:\.\d+)?$').hasMatch(value),
+      isTrue, reason: 'Unexpected clipboard text');
+  } else {
+    expect(value == null || value is bool || value is num, isTrue);
+  }
+}
+
 Future<void> verifySizeClipboard(WidgetTester tester, Set<String> expectedPaths) async {
   await tapReaderControl(tester, 'Reader Settings');
   await tapText(tester, 'Reading');
@@ -227,16 +259,27 @@ Future<void> verifySizeClipboard(WidgetTester tester, Set<String> expectedPaths)
   await until(tester, () => restart.evaluate().isNotEmpty, 'capture copied');
   final raw = (await Clipboard.getData(Clipboard.kTextPlain))!.text!;
   final report = jsonDecode(raw) as Map<String, dynamic>;
+  expectSafeDiagnosticValue(report);
+  expect(report['reader']['schema'], 1);
   final events = report['reader']['events'] as List;
   expect(events.map((e) => e['kind']).toSet(), expectedPaths);
-  final phases = events.expand((e) => e['samples'] as List).map((s) => s['phase']).toSet();
-  expect(phases, containsAll(['before', 'inserted', 'settled', 'cleared']));
-  final sample = (events.first['samples'] as List).first;
-  expect(sample['tracked']['rects'], isNotEmpty);
-  expect(sample['tracked']['ancestors'].first['px'], greaterThan(0));
-  expect(sample['section']['layout'], hasLength(2));
+  expect(events.length, expectedPaths.length > 1 ? 4 : inInclusiveRange(1, 4));
+  const phases = {'before', 'inserted', 'next-frame', 'settled', 'cleared'};
+  for (final path in expectedPaths) {
+    final complete = events.where((event) => event['kind'] == path &&
+      (event['samples'] as List).map((s) => s['phase']).toSet().containsAll(phases));
+    expect(complete, isNotEmpty, reason: '$path must include a complete capture');
+    for (final sample in complete.first['samples'] as List) {
+      expect(sample['tracked']['ancestors'].first['px'], greaterThan(0));
+      final rect = sample['tracked']['rects'].first as List;
+      expect(rect[2], greaterThan(0));
+      expect(rect[3], greaterThan(0));
+      expect(sample['section']['layout'], hasLength(2));
+    }
+  }
   expect(raw.toLowerCase(), isNot(contains(RegExp(
-    r'keeper|lighthouse|127\.0\.0\.1|fixture-password|local-absorb-fixture|chapter0\.xhtml',
+    r'keeper|lighthouse|127\.0\.0\.1|fixture-password|local-absorb-fixture|chapter0\.xhtml|'
+    r'f91d5f43|local-fixture-user|demo author|epubcfi',
   ))));
   final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
   expect(await viewer.epubController.webViewController!.evaluateJavascript(
@@ -364,7 +407,8 @@ Future<void> measureNarrated(WidgetTester tester, String position) async {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
-    'Folded cover, EPUB resume and native playback after ${restore ? 'backup restore' : 'clean sign-in'}',
+    '${testDuo ? 'Duo fold and ' : ''}reader capture, EPUB resume and native playback after '
+    '${restore ? 'backup restore' : 'clean sign-in'}',
     (tester) async {
       expect(Platform.isIOS, isTrue);
       final bindingErrorHandler = FlutterError.onError;
@@ -500,17 +544,19 @@ void main() {
         await tapText(tester, 'Read');
         final first = await readLocation(tester);
         await startSizeCapture(tester);
-        await measureTranscript(tester, 'cold-inner');
+        await measureTranscript(tester, testDuo ? 'cold-inner' : 'standard-iphone');
         await verifySizeClipboard(tester, {'transcript-sentence', 'transcript-word'});
         await checkPaintOnlyRange(tester);
-        await assertCoverSetting(tester, enabled: false);
-        await changeHinge(tester, folded: true);
-        expect(find.byType(FoldedBookCover), findsNothing);
-        await measureTranscript(tester, 'outer');
-        await changeHinge(tester, folded: false);
-        await measureTranscript(tester, 'after-unfold');
-        debugPrint('[NativeSmoke] Default-off fold leaves the EPUB visible');
-        await assertCoverSetting(tester, enabled: false, changeTo: true);
+        if (testDuo) {
+          await assertCoverSetting(tester, enabled: false);
+          await changeHinge(tester, folded: true);
+          expect(find.byType(FoldedBookCover), findsNothing);
+          await measureTranscript(tester, 'outer');
+          await changeHinge(tester, folded: false);
+          await measureTranscript(tester, 'after-unfold');
+          debugPrint('[NativeSmoke] Default-off fold leaves the EPUB visible');
+          await assertCoverSetting(tester, enabled: false, changeTo: true);
+        }
 
         await tapReaderControl(tester, 'Chapters');
         await tapText(tester, 'Second Lighthouse');
@@ -524,78 +570,97 @@ void main() {
           await tester.pump(const Duration(milliseconds: 500));
         }
         expect((await readProgress())['ebookLocation'], saved);
-        final viewer = find.byType(EpubViewer).first;
-        final controller = tester.widget<EpubViewer>(viewer).epubController;
-        await changeHinge(tester, folded: true);
-        await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
-          'downloaded cover image visible on the folded screen');
-        expect(tester.widget<EpubViewer>(viewer).epubController, same(controller));
-        await tester.tap(visibleCover.hitTestable());
-        await tester.pump();
-        expect(visibleCover, findsNothing);
-        await changeHinge(tester, folded: false);
-        await readLocation(tester, expected: saved);
+        if (testDuo) {
+          final viewer = find.byType(EpubViewer).first;
+          final controller = tester.widget<EpubViewer>(viewer).epubController;
+          await changeHinge(tester, folded: true);
+          await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
+            'downloaded cover image visible on the folded screen');
+          expect(tester.widget<EpubViewer>(viewer).epubController, same(controller));
+          await tester.tap(visibleCover.hitTestable());
+          await tester.pump();
+          expect(visibleCover, findsNothing);
+          await changeHinge(tester, folded: false);
+          await readLocation(tester, expected: saved);
 
-        await changeHinge(tester, folded: true);
-        await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
-          'cover reappears after the next fold');
-        await changeHinge(tester, folded: false);
-        expect(visibleCover, findsNothing);
-        expect(tester.widget<EpubViewer>(viewer).epubController, same(controller));
-        expect((await readLocation(tester, expected: saved)).startCfi, saved);
-        debugPrint('[NativeSmoke] Folded art, dismissal, refold and exact EPUB place verified');
+          await changeHinge(tester, folded: true);
+          await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
+            'cover reappears after the next fold');
+          await changeHinge(tester, folded: false);
+          expect(visibleCover, findsNothing);
+          expect(tester.widget<EpubViewer>(viewer).epubController, same(controller));
+          expect((await readLocation(tester, expected: saved)).startCfi, saved);
+          debugPrint('[NativeSmoke] Folded art, dismissal, refold and exact EPUB place verified');
+        }
 
         await closeReader(tester);
         await tapText(tester, 'Read');
         final resumed = await readLocation(tester, expected: saved);
         expect(resumed.startCfi, saved);
-        await assertCoverSetting(tester, enabled: true);
+        if (testDuo) await assertCoverSetting(tester, enabled: true);
         debugPrint('[NativeSmoke] Native EPUB reopened at $saved');
         await closeReader(tester);
 
-        showBookDetailSheet(tester.element(shell), itemId);
-        await tapText(tester, 'Read');
-        await readLocation(tester);
-        await changeHinge(tester, folded: true);
-        await tester.pump(const Duration(seconds: 2));
-        expect(visibleCover, findsNothing);
-        await readLocation(tester);
-        await changeHinge(tester, folded: false);
-        await closeReader(tester);
-        debugPrint('[NativeSmoke] Missing cover leaves the folded reader available');
+        if (testDuo) {
+          showBookDetailSheet(tester.element(shell), itemId);
+          await tapText(tester, 'Read');
+          await readLocation(tester);
+          await changeHinge(tester, folded: true);
+          await tester.pump(const Duration(seconds: 2));
+          expect(visibleCover, findsNothing);
+          await readLocation(tester);
+          await changeHinge(tester, folded: false);
+          await closeReader(tester);
+          debugPrint('[NativeSmoke] Missing cover leaves the folded reader available');
+        }
 
         showBookDetailSheet(tester.element(shell), narratedId);
         await tapText(tester, 'Read');
         await readLocation(tester);
-        await measureNarrated(tester, 'inner-narrated-before-play');
-        await changeHinge(tester, folded: true);
-        await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
-          'cover visible while measuring the narrated EPUB');
-        await tester.tap(visibleCover.hitTestable());
-        await tester.pump();
-        await measureNarrated(tester, 'outer-narrated-before-play');
-        await changeHinge(tester, folded: false);
-        await measureNarrated(tester, 'after-unfold-narrated-before-play');
+        await measureNarrated(tester, testDuo ? 'inner-narrated-before-play' : 'standard-narrated-before-play');
+        if (testDuo) {
+          await changeHinge(tester, folded: true);
+          await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
+            'cover visible while measuring the narrated EPUB');
+          await tester.tap(visibleCover.hitTestable());
+          await tester.pump();
+          await measureNarrated(tester, 'outer-narrated-before-play');
+          await changeHinge(tester, folded: false);
+          await measureNarrated(tester, 'after-unfold-narrated-before-play');
+        }
         await startSizeCapture(tester);
         await tapReaderControl(tester, 'Read along');
         await until(tester, () => player.currentItemId == narratedId && player.isPlaying,
           'embedded EPUB narration starts in the native player');
-        final beforeFold = player.position;
-        await changeHinge(tester, folded: true);
-        await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
-          'cover shown during read-along');
-        await until(tester, () => player.isPlaying && player.position >= beforeFold + const Duration(seconds: 2),
-          'narration advances while folded');
-        final beforeUnfold = player.position;
-        await changeHinge(tester, folded: false);
-        expect(visibleCover, findsNothing);
-        await until(tester, () => player.isPlaying && player.position >= beforeUnfold + const Duration(seconds: 2),
-          'narration advances after unfolding');
+        if (testDuo) {
+          final beforeFold = player.position;
+          await changeHinge(tester, folded: true);
+          await until(tester, () => visibleCover.hitTestable().evaluate().isNotEmpty,
+            'cover shown during read-along');
+          await until(tester, () => player.isPlaying && player.position >= beforeFold + const Duration(seconds: 2),
+            'narration advances while folded');
+          final beforeUnfold = player.position;
+          await changeHinge(tester, folded: false);
+          expect(visibleCover, findsNothing);
+          await until(tester, () => player.isPlaying && player.position >= beforeUnfold + const Duration(seconds: 2),
+            'narration advances after unfolding');
+          debugPrint('[NativeSmoke] EPUB read-along kept playing on both screens');
+        } else {
+          // Cross the first synthetic SMIL clip boundary with enough time for
+          // the previous mark to clear and the next mark to settle.
+          await until(tester, () => player.position >= const Duration(seconds: 2),
+            'embedded narration settles before seeking to the next clip');
+          await player.seekTo(const Duration(seconds: 14));
+          await until(tester, () => player.isPlaying && player.position >= const Duration(seconds: 15),
+            'embedded narration continues past the clip boundary');
+        }
         expect(player.currentItemId, narratedId);
         await readLocation(tester);
         await verifySizeClipboard(tester, {'embedded-narration'});
         await player.pause();
-        debugPrint('[NativeSmoke] EPUB read-along kept playing on both screens');
+        if (!testDuo) {
+          debugPrint('[NativeSmoke] Standard iPhone coverage: no Duo, no hinge or both-display validation');
+        }
         await closeReader(tester);
         debugPrint('[NativeSmoke] EPUB reader closed safely with read-along enabled');
         // Closing the reader wakes the live library. Let its in-flight work

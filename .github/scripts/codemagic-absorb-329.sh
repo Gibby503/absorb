@@ -2,10 +2,24 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-[[ "${CM_BRANCH:-}" == iphone-duo-read-along-codemagic && "${CM_TRIGGER_SOURCE:-}" == api ]] || {
-  echo 'Run this workflow manually on iphone-duo-read-along-codemagic.' >&2
+[[ "${CM_BRANCH:-}" == iphone-duo-329-codemagic-alternate && "${CM_TRIGGER_SOURCE:-}" == api ]] || {
+  echo 'Run this workflow manually on iphone-duo-329-codemagic-alternate.' >&2
   exit 1
 }
+profile="${ABSORB_TEST_PROFILE:-}"
+case "$profile" in
+  duo)
+    sdk_version=27.3
+    test_duo=true
+    validation='iPhone Duo simulator iOS 27.3, both displays and live hinge. Physical Duo not tested.'
+    ;;
+  standard)
+    sdk_version=27.2
+    test_duo=false
+    validation='iPhone 17 simulator iOS 27.0. Duo displays, fold transitions, and physical Duo not tested.'
+    ;;
+  *) echo 'Select a supported simulator test profile.' >&2; exit 2 ;;
+esac
 
 source_sha=ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
 source_tree=a88d6b3e041205253a774847a3d7b9505544120c
@@ -14,7 +28,7 @@ hinge_sha=06cb720276281da7f1aadd3874acb0d0ae5eb2b5
 bundle=com.gibby503.absorbduo
 work="$root/.absorb-codemagic-329"
 artifacts="$root/artifacts"
-export DEVELOPER_DIR=/Applications/Xcode-27.2.app/Contents/Developer
+export DEVELOPER_DIR="/Applications/Xcode-$sdk_version.app/Contents/Developer"
 export PATH="$work/flutter/bin:$PATH"
 hinge="$work/hinge/skills/hinge/scripts/hinge"
 mkdir -p "$work" "$artifacts"
@@ -46,25 +60,34 @@ PY
   return 1
 }
 
-preflight() {
+verify_toolchain() {
   [[ "$(uname -m)" == arm64 ]]
   test -d "$DEVELOPER_DIR"
   xcodebuild -version
   for sdk in iphoneos iphonesimulator; do
-    test "$(xcrun --sdk "$sdk" --show-sdk-version)" = 27.2
+    test "$(xcrun --sdk "$sdk" --show-sdk-version)" = "$sdk_version"
   done
+}
 
-  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$artifacts" "$work/booted-device"
+preflight() {
+  verify_toolchain
+  printf 'Native validation scope: %s\n' "$validation"
+  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$profile" "$artifacts" "$work/booted-device"
   device="$(cat "$work/booted-device")"
 
-  git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
-  git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
-  test "$(git -C "$work/hinge" rev-parse HEAD)" = "$hinge_sha"
-  bash "$hinge" --device "$device" close
-  bash "$hinge" --device "$device" orient portrait
-  capture_display cover 1398 2034
-  bash "$hinge" --device "$device" sweep 0 180 2
-  capture_display inner 2853 2007
+  if [[ "$test_duo" == true ]]; then
+    git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
+    git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
+    test "$(git -C "$work/hinge" rev-parse HEAD)" = "$hinge_sha"
+    echo 'Confirm the folded cover display.'
+    bash "$hinge" --device "$device" close
+    bash "$hinge" --device "$device" orient portrait
+    capture_display cover 1398 2034
+    echo 'Confirm the unfolded inner display.'
+    bash "$hinge" --device "$device" sweep 0 180 2
+    capture_display inner 2853 2007
+  fi
+  xcrun simctl spawn "$device" launchctl list >/dev/null
   printf '%s\n' "$device" > "$work/device"
 }
 
@@ -107,7 +130,7 @@ PY
 }
 
 prepare() {
-  test -s "$work/device"
+  verify_toolchain
   git -C "$root" fetch --quiet --no-tags --depth=1 \
     https://github.com/Gibby503/absorb.git "$source_sha"
   checkout_source "$work/simulator"
@@ -138,15 +161,11 @@ PY
 run_reader_test() {
   local attempt
   cd "$work/simulator"
-  export ABSORB_HINGE_SCRIPT="$hinge"
+  if [[ "$test_duo" == true ]]; then
+    export ABSORB_HINGE_SCRIPT="$hinge"
+  fi
   MEDIA_SIMULATOR="$(cat "$work/device")"
   export MEDIA_SIMULATOR
-  # Reconfirm the inner display immediately before launching the reader test.
-  device="$MEDIA_SIMULATOR"
-  bash "$hinge" --device "$device" close
-  bash "$hinge" --device "$device" orient portrait
-  bash "$hinge" --device "$device" sweep 0 180 2
-  capture_display inner 2853 2007
   python3 -u "$root/.github/fixtures/audiobookshelf.py" > "$artifacts/fixture.log" 2>&1 &
   fixture_pid=$!
   cleanup_fixture() { kill "$fixture_pid" 2>/dev/null || true; }
@@ -164,18 +183,24 @@ run_reader_test() {
     return 1
   fi
   xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$bundle" || true
+  xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl list >/dev/null
   flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true | tee "$artifacts/reader-test.log"
+    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define="ABSORB_SMOKE_DUO=$test_duo" \
+    | tee "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {transcript-sentence, transcript-word}' "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {embedded-narration}' "$artifacts/reader-test.log"
-  grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
-  grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
-  printf '%s\n' "$source_sha" > "$work/reader-test-passed"
+  if [[ "$test_duo" == true ]]; then
+    grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
+    grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
+  else
+    grep -F 'Standard iPhone coverage: no Duo, no hinge or both-display validation' "$artifacts/reader-test.log"
+  fi
+  printf '%s %s\n' "$source_sha" "$profile" > "$work/reader-test-passed"
 }
 
 package_device() {
-  if [[ ! -f "$work/reader-test-passed" ]] || [[ "$(cat "$work/reader-test-passed")" != "$source_sha" ]]; then
-    echo 'The pinned reader and folded-cover tests must pass before packaging the IPA.' >&2
+  if [[ ! -f "$work/reader-test-passed" ]] || [[ "$(cat "$work/reader-test-passed")" != "$source_sha $profile" ]]; then
+    echo 'The pinned native Copy and privacy tests must pass in this workflow before packaging the IPA.' >&2
     return 1
   fi
   checkout_source "$work/iphoneos"
@@ -188,18 +213,18 @@ package_device() {
   local app=build/ios/iphoneos/Runner.app
   local plist="$app/Info.plist"
   plutil -lint "$plist"
-  python3 - "$app" "$bundle" <<'PY'
+  python3 - "$app" "$bundle" "$sdk_version" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
 
-app, bundle = Path(sys.argv[1]), sys.argv[2]
+app, bundle, sdk = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 expected = {
     'CFBundleDisplayName': 'Absorb Duo', 'CFBundleIdentifier': bundle,
     'CFBundleShortVersionString': '1.15.1', 'CFBundleVersion': '329',
     'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': '15.0',
-    'DTPlatformName': 'iphoneos', 'DTSDKName': 'iphoneos27.2',
+    'DTPlatformName': 'iphoneos', 'DTSDKName': f'iphoneos{sdk}',
     'UILaunchStoryboardName': 'LaunchScreen', 'AbsorbSiriKitEnabled': False,
 }
 for key, value in expected.items():
@@ -241,7 +266,8 @@ PY
   (cd "$stage" && shasum -a 256 "$ipa" > "$ipa.sha256")
   {
     printf 'Source commit: %s\nSource tree: %s\nBundle: %s\n' "$source_sha" "$source_tree" "$bundle"
-    printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.2\nMinimum iOS: 15.0\n'
+    printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos%s\nMinimum iOS: 15.0\n' "$sdk_version"
+    printf 'Native validation scope: %s\n' "$validation"
     printf 'Icon SHA-256: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
     printf 'Bytes: %s\n' "$(stat -f %z "$stage/$ipa")"
     xcodebuild -version
@@ -253,7 +279,11 @@ PY
 case "${1:-}" in
   preflight) preflight 2>&1 | tee "$artifacts/preflight.txt" ;;
   prepare) prepare ;;
-  test) run_reader_test ;;
+  test)
+    rm -f "$work/reader-test-passed"
+    preflight 2>&1 | tee "$artifacts/preflight.txt"
+    run_reader_test
+    ;;
   package) package_device ;;
   *) echo 'Expected preflight, prepare, test, or package.' >&2; exit 2 ;;
 esac

@@ -1,4 +1,4 @@
-"""Provision and verify a clean iPhone Duo boot on the Codemagic VM."""
+"""Provision and verify the exact simulator selected by the CI workflow."""
 
 import json
 import re
@@ -7,8 +7,10 @@ import sys
 from pathlib import Path
 
 
-DUO = 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo'
-DUO_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4'
+PROFILES = {
+    'duo': ('iPhone Duo', '27.3', 'iOS-27-3-iPhone19-4'),
+    'standard': ('iPhone 17', '27.0', 'iOS-27-0'),
+}
 BOOT_TIMEOUT = 210
 
 
@@ -26,27 +28,29 @@ def checked(result):
     return result.stdout
 
 
-def select_device(inventory):
+def select_device(inventory, name, version, runtime_suffix):
+    model = 'com.apple.CoreSimulator.SimDeviceType.' + name.replace(' ', '-')
+    preferred = 'com.apple.CoreSimulator.SimRuntime.' + runtime_suffix
     fallback = None
-    runtimes = sorted(inventory['runtimes'], key=lambda r: r['identifier'] != DUO_RUNTIME)
+    runtimes = sorted(inventory['runtimes'], key=lambda r: r['identifier'] != preferred)
     for runtime in runtimes:
         identifier = runtime['identifier']
         if not identifier.startswith('com.apple.CoreSimulator.SimRuntime.iOS-'):
             continue
-        if runtime['version'] != '27.2' or not runtime['isAvailable']:
+        if runtime['version'] != version or not runtime['isAvailable']:
             continue
         for device in inventory['devices'].get(identifier, []):
-            if device['deviceTypeIdentifier'] == DUO and device['isAvailable']:
+            if device['deviceTypeIdentifier'] == model and device['isAvailable']:
                 fallback = fallback or identifier
                 if device['state'] == 'Shutdown':
-                    return identifier, device['udid']
-        if identifier == DUO_RUNTIME or any(
-            device['identifier'] == DUO for device in runtime.get('supportedDeviceTypes', [])
+                    return identifier, device['udid'], model
+        if identifier == preferred or any(
+            device['identifier'] == model for device in runtime.get('supportedDeviceTypes', [])
         ):
             fallback = fallback or identifier
     if fallback:
-        return fallback, None
-    raise RuntimeError('No available iOS 27.2 runtime supports iPhone Duo.')
+        return fallback, None, model
+    raise RuntimeError(f'No available iOS {version} runtime supports {name}.')
 
 
 def boot_issue(output, return_code):
@@ -74,22 +78,31 @@ def boot(device, log):
     booted = json.loads(checked(simctl('list', 'devices', 'booted', '-j')))['devices']
     if not any(d['udid'] == device and d['state'] == 'Booted' for devices in booted.values() for d in devices):
         return 'the selected simulator is no longer Booted'
+    try:
+        launchd = simctl('spawn', device, 'launchctl', 'list', timeout=20)
+    except subprocess.TimeoutExpired:
+        return 'launchd readiness probe timed out'
+    if launchd.returncode:
+        with log.open('a') as transcript:
+            transcript.write(launchd.stdout)
+        return f'launchd readiness probe exited {launchd.returncode}'
     return None
 
 
-def create_device(runtime):
-    device = checked(simctl('create', 'Absorb Duo CI', DUO, runtime)).strip()
+def create_device(runtime, model):
+    device = checked(simctl('create', 'Absorb 329 CI', model, runtime)).strip()
     if not re.fullmatch(r'[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}', device):
         raise RuntimeError(f'simctl create did not return a device UDID: {device}')
     return device
 
 
-def provision(artifacts, device_file):
+def provision(profile, artifacts, device_file):
+    name, version, runtime_suffix = PROFILES[profile]
     inventory = json.loads(checked(simctl('list', '-j')))
-    runtime, existing = select_device(inventory)
+    runtime, existing, model = select_device(inventory, name, version, runtime_suffix)
     for attempt in (1, 2):
-        device = existing if attempt == 1 and existing else create_device(runtime)
-        print(f'Boot attempt {attempt}/2: iPhone Duo {device} ({runtime})', flush=True)
+        device = existing if attempt == 1 and existing else create_device(runtime, model)
+        print(f'Boot attempt {attempt}/2: {name} {device} ({runtime})', flush=True)
         reason = boot(device, artifacts / f'sim-boot-{attempt}.log')
         if reason is None:
             device_file.write_text(device + '\n')
@@ -100,11 +113,11 @@ def provision(artifacts, device_file):
             shutdown = simctl('shutdown', device)
             if shutdown.returncode and 'current state: Shutdown' not in shutdown.stdout:
                 checked(shutdown)
-    raise RuntimeError('iPhone Duo failed to boot after two attempts. See the simulator boot logs.')
+    raise RuntimeError(f'{name} failed to boot after two attempts. See the simulator boot logs.')
 
 
 if __name__ == '__main__':
     try:
-        provision(Path(sys.argv[1]), Path(sys.argv[2]))
+        provision(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))
     except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as error:
         sys.exit(str(error))

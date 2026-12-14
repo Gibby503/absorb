@@ -1,37 +1,63 @@
 workflows:
-  absorb-duo-329-preflight:
-    name: Absorb Duo 329 - simulator preflight
+  absorb-duo-329-ios273-preflight:
+    name: Absorb Duo 329 - iOS 27.3 Duo preflight
     instance_type: mac_mini_m2
     max_build_duration: 10
     environment:
-      xcode: '27.2'
+      xcode: '27.3'
+      vars:
+        ABSORB_TEST_PROFILE: duo
     scripts:
-      - name: Verify Xcode, both Duo displays and the hinge
+      - name: Confirm a clean Duo launch and both active display sizes
         script: bash .github/scripts/codemagic-absorb-329.sh preflight
     artifacts:
       - artifacts/preflight.txt
       - artifacts/sim-boot-*.log
       - artifacts/duo-*.png
 
-  absorb-duo-329-test-and-ipa:
-    name: Absorb Duo 329 - verify reader and build unsigned IPA
+  absorb-duo-329-ios273-test-and-ipa:
+    name: Absorb Duo 329 - iOS 27.3 Duo tests and unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 70
     environment:
-      xcode: '27.2'
+      xcode: '27.3'
+      vars:
+        ABSORB_TEST_PROFILE: duo
     scripts:
-      - name: Verify Xcode, both Duo displays and the hinge
-        script: bash .github/scripts/codemagic-absorb-329.sh preflight
-      - name: Pin app source and Flutter, and prepare the simulator test
+      - name: Pin diagnostic source and prepare dependencies
         script: bash .github/scripts/codemagic-absorb-329.sh prepare
-      - name: Test clipboard capture, glyph metrics, folded cover and playback
+      - name: Confirm both display sizes and test native Copy, fold, resume and playback
         script: bash .github/scripts/codemagic-absorb-329.sh test
-      - name: Build and inspect the unsigned arm64 device IPA
+      - name: Package and inspect the iPhoneOS arm64 IPA after native tests pass
         script: bash .github/scripts/codemagic-absorb-329.sh package
     artifacts:
       - artifacts/preflight.txt
       - artifacts/sim-boot-*.log
       - artifacts/duo-*.png
+      - artifacts/reader-test.log
+      - artifacts/fixture.log
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa.sha256
+      - artifacts/build-info.txt
+
+  absorb-duo-329-standard-test-and-ipa:
+    name: Absorb Duo 329 - standard iPhone native privacy tests and unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: '27.2'
+      vars:
+        ABSORB_TEST_PROFILE: standard
+    scripts:
+      - name: Pin diagnostic source and prepare dependencies
+        script: bash .github/scripts/codemagic-absorb-329.sh prepare
+      - name: Test native Copy, clipboard privacy, resume and playback on iPhone 17
+        script: bash .github/scripts/codemagic-absorb-329.sh test
+      - name: Package and inspect the iPhoneOS arm64 IPA after native tests pass
+        script: bash .github/scripts/codemagic-absorb-329.sh package
+    artifacts:
+      - artifacts/preflight.txt
+      - artifacts/sim-boot-*.log
       - artifacts/reader-test.log
       - artifacts/fixture.log
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
