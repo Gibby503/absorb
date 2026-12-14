@@ -1,0 +1,175 @@
+name: Absorb Duo read-along sizing test IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-sizing-verification'
+    runs-on: xcode-27
+    name: Device IPA (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: duo
+            source: de27ac200d060f364e0919e7d7d22f511ea2e925
+            tree: 7fdd0fbdc55c954cebcaad105b47cef812222022
+            build: 327
+            bundle: com.gibby503.absorbduo
+            name: Absorb Duo
+            slug: Absorb-Duo-Read-Along-Test
+    timeout-minutes: 40
+    env:
+      ABSORB_SOURCE_SHA: ${{ matrix.source }}
+      ABSORB_SOURCE_TREE: ${{ matrix.tree }}
+      ABSORB_VARIANT: ${{ matrix.variant }}
+      ABSORB_BUILD: ${{ matrix.build }}
+      ABSORB_BUNDLE: ${{ matrix.bundle }}
+      ABSORB_DISPLAY_NAME: ${{ matrix.name }}
+      ABSORB_PACKAGE: ${{ matrix.slug }}
+      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.ABSORB_SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify source and install Flutter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
+          test "$(cat .flutter-version)" = 3.47.0
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Build unsigned iPhone app
+        run: |
+          set -euo pipefail
+          # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
+          python3 - <<'PY'
+          from pathlib import Path
+          podfile = Path("ios/Podfile")
+          original = podfile.read_text()
+          placeholder = "# platform :ios, '13.0'"
+          assert original.count(placeholder) == 1
+          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
+          assert original.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+          PY
+          flutter pub get --enforce-lockfile
+          if [[ "$ABSORB_VARIANT" == duo ]]; then
+            flutter build ios --release --no-codesign --no-pub --build-number="$ABSORB_BUILD"
+          else
+            flutter build ios --release --no-codesign --no-pub
+          fi
+
+      - name: Verify device app and package IPA
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          plist="$app/Info.plist"
+          plutil -lint "$plist"
+          python3 - "$plist" <<'PYTHON'
+          import plistlib
+          import sys
+          from pathlib import Path
+
+          manifest = plistlib.loads(Path(sys.argv[1]).read_bytes())
+          assert manifest["UILaunchStoryboardName"] == "LaunchScreen"
+          assert "UIMainStoryboardFile" not in manifest
+          configurations = manifest["UIApplicationSceneManifest"]["UISceneConfigurations"]
+          assert "UISceneStoryboardFile" not in configurations["UIWindowSceneSessionRoleApplication"][0]
+          assert configurations["CPTemplateApplicationSceneSessionRoleApplication"][0]["UISceneConfigurationName"] == "CarPlay"
+          PYTHON
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
+          minimum_os="$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$plist")"
+          sdk="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")"
+          platform="$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$plist")"
+          test "$build" = "$ABSORB_BUILD"
+          test "$bundle" = "$ABSORB_BUNDLE"
+          case "$ABSORB_VARIANT" in
+            duo) test "$(/usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist")" = false ;;
+            review)
+              ! /usr/libexec/PlistBuddy -c 'Print AbsorbSiriKitEnabled' "$plist"
+              test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.developer.siri' ios/Runner/Runner.entitlements)" = true
+              test "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.application-groups:0' ios/Runner/Runner.entitlements)" = group.com.barnabas.absorb
+              ;;
+          esac
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$plist")" = "$ABSORB_DISPLAY_NAME"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist")" = AppIcon
+          test -s "$app/AppIcon60x60@2x.png"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/PlugIns/NowPlayingWidgetExtension.appex/Info.plist")" = "$bundle.NowPlayingWidget"
+          test "$sdk" = iphoneos27.1
+          test "$platform" = iPhoneOS
+          test "$(xcrun lipo -archs "$app/$executable")" = arm64
+          xcrun vtool -arch arm64 -show-build "$app/$executable" | tee "$RUNNER_TEMP/absorb-macho.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/absorb-macho.txt"
+          test -z "$(find "$app" -name embedded.mobileprovision -print -quit)"
+
+          dist="$PWD/dist"
+          stage="$(mktemp -d "$RUNNER_TEMP/absorb-ipa.XXXXXX")"
+          mkdir -p "$dist" "$stage/Payload"
+          ditto "$app" "$stage/Payload/Runner.app"
+          ipa="$ABSORB_PACKAGE-$version-$build.ipa"
+          (cd "$stage" && zip -q -r -y "$dist/$ipa" Payload)
+          unzip -tq "$dist/$ipa"
+          unzip -p "$dist/$ipa" Payload/Runner.app/Info.plist | cmp - "$plist"
+          python3 - "$app" "$executable" "$ABSORB_VARIANT" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          app, binary, variant = sys.argv[1:]
+          app = Path(app)
+          runner = (app / binary).read_bytes()
+          dart = (app / "Frameworks/App.framework/App").read_bytes()
+          forbidden = (b"DuoLaunchTrace", b"Launch trace", b"duo-launch-trace", b"ABSORB_DUO_LAUNCH_TRACE", b"Dart framework frame")
+          for marker in forbidden:
+              assert marker not in runner and marker not in dart, marker
+          assert b"AbsorbDuoBootTraceLatest" not in dart
+          if variant == "review":
+              assert b"AbsorbDuoBootTraceLatest" not in runner
+              assert b"com.gibby503" not in runner and b"com.gibby503" not in dart
+          PYTHON
+          (cd "$dist" && shasum -a 256 "$ipa" | tee "$ipa.sha256")
+          {
+            printf 'Source commit: %s\nBundle: %s\nVersion: %s (%s)\n' "$ABSORB_SOURCE_SHA" "$bundle" "$version" "$build"
+            printf 'Platform: %s arm64\nSDK: %s\nMinimum iOS: %s\n' "$platform" "$sdk" "$minimum_os"
+            printf 'Icon: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
+            printf 'Bytes: %s\n' "$(stat -f %z "$dist/$ipa")"
+            xcodebuild -version
+          } | tee "$dist/build-info.txt"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.slug }}-${{ matrix.build }}-unsigned-arm64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
