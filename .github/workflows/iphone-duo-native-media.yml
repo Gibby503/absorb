@@ -1,6 +1,7 @@
 name: Absorb Duo read-along sizing measurements
 
 on:
+  workflow_dispatch:
   push:
     branches: [iphone-duo-read-along-sizing-verification]
 
