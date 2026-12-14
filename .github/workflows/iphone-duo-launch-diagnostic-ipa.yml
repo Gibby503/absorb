@@ -1,4 +1,4 @@
-name: Absorb Duo read-along sizing test IPA
+name: Absorb Duo reader size capture IPA
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-sizing-verification'
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-capture-verification'
     runs-on: xcode-27
     name: Device IPA (${{ matrix.variant }})
     strategy:
@@ -16,12 +16,12 @@ jobs:
       matrix:
         include:
           - variant: duo
-            source: c0792736a0850449c69eec5c3a30e669b6648d7e
-            tree: f523fd29aded0f4de13f4960fc4913d9ae975f3b
-            build: 328
+            source: ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
+            tree: a88d6b3e041205253a774847a3d7b9505544120c
+            build: 329
             bundle: com.gibby503.absorbduo
             name: Absorb Duo
-            slug: Absorb-Duo-Read-Along-Test
+            slug: Absorb-Duo-Read-Along-Capture
     timeout-minutes: 40
     env:
       ABSORB_SOURCE_SHA: ${{ matrix.source }}
@@ -82,7 +82,8 @@ jobs:
           PY
           flutter pub get --enforce-lockfile
           if [[ "$ABSORB_VARIANT" == duo ]]; then
-            flutter build ios --release --no-codesign --no-pub --build-number="$ABSORB_BUILD"
+            flutter build ios --release --no-codesign --no-pub --build-number="$ABSORB_BUILD" \
+              --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true
           else
             flutter build ios --release --no-codesign --no-pub
           fi
@@ -153,6 +154,9 @@ jobs:
           for marker in forbidden:
               assert marker not in runner and marker not in dart, marker
           assert b"AbsorbDuoBootTraceLatest" not in dart
+          if variant == "duo":
+              assert b"Start Read Along size capture" in dart
+              assert b"Copy Read Along size capture" in dart
           if variant == "review":
               assert b"AbsorbDuoBootTraceLatest" not in runner
               assert b"com.gibby503" not in runner and b"com.gibby503" not in dart

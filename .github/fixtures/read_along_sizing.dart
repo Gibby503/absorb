@@ -13,6 +13,7 @@ import 'package:absorb/widgets/book_detail_sheet.dart';
 import 'package:absorb/widgets/folded_book_cover.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:home_widget/home_widget.dart';
@@ -206,6 +207,46 @@ Future<void> closeReader(WidgetTester tester) async {
   await until(tester, () => viewer.evaluate().isEmpty, 'reader closes');
 }
 
+Future<void> startSizeCapture(WidgetTester tester) async {
+  await tapReaderControl(tester, 'Reader Settings');
+  await tapText(tester, 'Reading');
+  await tapText(tester, 'Start Read Along size capture');
+  await until(tester, () => find.text('Start Read Along size capture').evaluate().isEmpty,
+    'capture started and settings closed');
+  final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
+  expect(await viewer.epubController.webViewController!.evaluateJavascript(
+    source: 'Boolean(window.__absorbSizingCapture)',
+  ), isTrue);
+}
+
+Future<void> verifySizeClipboard(WidgetTester tester, Set<String> expectedPaths) async {
+  await tapReaderControl(tester, 'Reader Settings');
+  await tapText(tester, 'Reading');
+  await tapText(tester, 'Copy Read Along size capture');
+  final restart = find.text('Start Read Along size capture');
+  await until(tester, () => restart.evaluate().isNotEmpty, 'capture copied');
+  final raw = (await Clipboard.getData(Clipboard.kTextPlain))!.text!;
+  final report = jsonDecode(raw) as Map<String, dynamic>;
+  final events = report['reader']['events'] as List;
+  expect(events.map((e) => e['kind']).toSet(), expectedPaths);
+  final phases = events.expand((e) => e['samples'] as List).map((s) => s['phase']).toSet();
+  expect(phases, containsAll(['before', 'inserted', 'settled', 'cleared']));
+  final sample = (events.first['samples'] as List).first;
+  expect(sample['tracked']['rects'], isNotEmpty);
+  expect(sample['tracked']['ancestors'].first['px'], greaterThan(0));
+  expect(sample['section']['layout'], hasLength(2));
+  expect(raw.toLowerCase(), isNot(contains(RegExp(
+    r'keeper|lighthouse|127\.0\.0\.1|fixture-password|local-absorb-fixture|chapter0\.xhtml',
+  ))));
+  final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
+  expect(await viewer.epubController.webViewController!.evaluateJavascript(
+    source: 'Boolean(window.__absorbSizingCapture)',
+  ), isFalse);
+  Navigator.of(tester.element(restart)).pop();
+  await until(tester, () => restart.evaluate().isEmpty, 'capture settings closed');
+  debugPrint('[NativeSmoke] Copied size capture for $expectedPaths with ${events.length} safe records');
+}
+
 Future<Map<String, dynamic>> sampleSizing(WidgetTester tester, String key) async {
   final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
   final webView = viewer.epubController.webViewController!;
@@ -226,6 +267,43 @@ Future<void> prepareSizing(WidgetTester tester, EpubController controller) async
     if (await webView.evaluateJavascript(source: 'Boolean(absorbSizingContent())') == true) return;
   }
   fail('EPUB chapter is unavailable for typography measurement');
+}
+
+Future<void> checkPaintOnlyRange(WidgetTester tester) async {
+  final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
+  final controller = viewer.epubController;
+  await prepareSizing(tester, controller);
+  final raw = await controller.webViewController!.evaluateJavascript(source: r'''
+    (() => {
+      const doc = absorbSizingContent().document;
+      const view = doc.defaultView;
+      if (!view.CSS?.highlights || typeof view.Highlight !== 'function') return 'unsupported';
+      const text = doc.getElementById('p1').firstChild;
+      const range = doc.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 6);
+      const size = () => [view.getComputedStyle(text.parentElement).fontSize, range.getBoundingClientRect().toJSON()];
+      const before = size();
+      const css = doc.createElement('style');
+      css.textContent = '::highlight(absorb-sizing-probe) { color: coral; }';
+      doc.head.appendChild(css);
+      view.CSS.highlights.set('absorb-sizing-probe', new view.Highlight(range));
+      const active = size();
+      const originalText = text === doc.getElementById('p1').firstChild;
+      view.CSS.highlights.delete('absorb-sizing-probe');
+      css.remove();
+      return JSON.stringify({before, active, after: size(), originalText});
+    })()
+  ''' );
+  if (raw == 'unsupported') {
+    debugPrint('[NativeSmoke] Paint-only CSS ranges unavailable in this WKWebView');
+    return;
+  }
+  final sizes = jsonDecode(raw as String) as Map<String, dynamic>;
+  expect(sizes['active'], sizes['before']);
+  expect(sizes['after'], sizes['before']);
+  expect(sizes['originalText'], isTrue);
+  debugPrint('[NativeSmoke] Paint-only CSS range preserved glyph dimensions and the text node');
 }
 
 double measuredSize(Map<String, dynamic> sample, String target) {
@@ -445,7 +523,10 @@ void main() {
         showBookDetailSheet(tester.element(shell), epubId);
         await tapText(tester, 'Read');
         final first = await readLocation(tester);
+        await checkPaintOnlyRange(tester);
+        await startSizeCapture(tester);
         await measureTranscript(tester, 'cold-inner');
+        await verifySizeClipboard(tester, {'transcript-sentence', 'transcript-word'});
         await assertCoverSetting(tester, enabled: false);
         await changeHinge(tester, folded: true);
         expect(find.byType(FoldedBookCover), findsNothing);
@@ -519,6 +600,7 @@ void main() {
         await measureNarrated(tester, 'outer-narrated-before-play');
         await changeHinge(tester, folded: false);
         await measureNarrated(tester, 'after-unfold-narrated-before-play');
+        await startSizeCapture(tester);
         await tapReaderControl(tester, 'Read along');
         await until(tester, () => player.currentItemId == narratedId && player.isPlaying,
           'embedded EPUB narration starts in the native player');
@@ -535,6 +617,7 @@ void main() {
           'narration advances after unfolding');
         expect(player.currentItemId, narratedId);
         await readLocation(tester);
+        await verifySizeClipboard(tester, {'embedded-narration'});
         await player.pause();
         debugPrint('[NativeSmoke] EPUB read-along kept playing on both screens');
         await closeReader(tester);

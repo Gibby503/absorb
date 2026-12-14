@@ -1,4 +1,4 @@
-name: Absorb Duo read-along sizing measurements
+name: Absorb Duo reader size capture verification
 
 on:
   workflow_dispatch:
@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-sizing-verification'
-    name: Verify WKWebView (candidate-328)
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-capture-verification'
+    name: Verify capture on iPhone Duo
     runs-on: xcode-27
     timeout-minutes: 55
     env:
       HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
-      ABSORB_SOURCE_SHA: c0792736a0850449c69eec5c3a30e669b6648d7e
-      ABSORB_SOURCE_TREE: f523fd29aded0f4de13f4960fc4913d9ae975f3b
+      ABSORB_SOURCE_SHA: ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
+      ABSORB_SOURCE_TREE: a88d6b3e041205253a774847a3d7b9505544120c
       ABSORB_BUNDLE: com.gibby503.absorbduo
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
@@ -145,12 +145,13 @@ jobs:
           fi
           cat media-check/fixture-health.json
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$ABSORB_BUNDLE" || true
-          flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded | tee media-check/test.log
+          flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+            --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true | tee media-check/test.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-read-along-sizing-candidate-328
+          name: Absorb-Duo-read-along-size-capture-329
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7
