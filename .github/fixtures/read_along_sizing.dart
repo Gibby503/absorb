@@ -27,7 +27,6 @@ const epubId = 'f91d5f43-1d0a-4080-86ef-043c089bd001';
 const itemId = 'f91d5f43-1d0a-4080-86ef-043c089bd002';
 const narratedId = 'f91d5f43-1d0a-4080-86ef-043c089bd004';
 const restore = bool.fromEnvironment('ABSORB_SMOKE_RESTORE');
-const sizingCandidate = bool.fromEnvironment('ABSORB_SIZING_CANDIDATE');
 const coverPreference = 'ereader_show_cover_when_folded';
 
 class _BackupPicker extends FilePicker {
@@ -234,13 +233,28 @@ double measuredSize(Map<String, dynamic> sample, String target) {
   return double.parse((css.first as String).replaceFirst('px', ''));
 }
 
+void expectSameTypography(
+  Map<String, dynamic> actual,
+  Map<String, dynamic> expected,
+  String label,
+) {
+  for (final target in ['tracked', 'untracked']) {
+    expect(measuredSize(actual, target), closeTo(measuredSize(expected, target), 0.01),
+      reason: '$label: $target computed size');
+    final rect = (actual[target]['glyphs'] as List).single as List;
+    final original = (expected[target]['glyphs'] as List).single as List;
+    expect(rect[2], closeTo(original[2] as num, 1.1), reason: '$label: $target word width');
+    expect(rect[3], closeTo(original[3] as num, 0.5), reason: '$label: $target word height');
+  }
+}
+
 Future<void> measureTranscript(WidgetTester tester, String position) async {
   final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
   final controller = viewer.epubController;
   final webView = controller.webViewController!;
   await prepareSizing(tester, controller);
   await webView.evaluateJavascript(source: '${readAlongBootstrap(0xffba4938)}\ntrue;');
-  for (final policy in ['default', 'no-adjust', 'inherit', 'book-rule']) {
+  for (final policy in ['default', 'no-adjust', 'book-rule']) {
     if (policy == 'book-rule') {
       await controller.setFontSize(fontSize: 23);
       await tester.pump(const Duration(milliseconds: 300));
@@ -256,19 +270,12 @@ Future<void> measureTranscript(WidgetTester tester, String position) async {
       await tester.pump(const Duration(milliseconds: 300));
       final active = await sampleSizing(tester, '$key/active');
       expect((active['marked'] as int), greaterThan(0));
+      expect(active['tracked']['parent'], 'ABSORB-HIGHLIGHT');
+      expectSameTypography(active, before, '$key/active');
       await webView.evaluateJavascript(source: '__absorbRA.clear(); true');
       final after = await sampleSizing(tester, '$key/after');
-      if (policy == 'book-rule') {
-        final original = measuredSize(before, 'tracked');
-        final activeSize = measuredSize(active, 'tracked');
-        if (sizingCandidate) {
-          expect(activeSize, closeTo(original, 0.01));
-        } else {
-          expect(activeSize, lessThan(original));
-        }
-        expect(measuredSize(active, 'untracked'), closeTo(measuredSize(before, 'untracked'), 0.01));
-        expect(measuredSize(after, 'tracked'), closeTo(original, 0.01));
-      }
+      expect(after['marked'], 0);
+      expectSameTypography(after, before, '$key/after');
     }
   }
   await webView.evaluateJavascript(source: '__absorbRA.stop(); absorbSizingPolicy("default"); true');
@@ -285,13 +292,15 @@ Future<void> measureNarrated(WidgetTester tester, String position) async {
   for (final policy in ['default', 'no-adjust']) {
     await webView.evaluateJavascript(source: 'absorbSizingPolicy("$policy"); __absorbMO.clear(); true');
     final key = '$position/$policy/narrated';
-    await sampleSizing(tester, '$key/before');
+    final before = await sampleSizing(tester, '$key/before');
     await webView.evaluateJavascript(source: '__absorbMO.show("chapter0.xhtml", "p1", 0.5, null, null)');
     await tester.pump(const Duration(milliseconds: 300));
     final active = await sampleSizing(tester, '$key/active');
     expect((active['marked'] as int), 1);
+    expectSameTypography(active, before, '$key/active');
     await webView.evaluateJavascript(source: '__absorbMO.clear(); true');
-    await sampleSizing(tester, '$key/after');
+    final after = await sampleSizing(tester, '$key/after');
+    expectSameTypography(after, before, '$key/after');
   }
   await webView.evaluateJavascript(source: 'absorbSizingPolicy("default"); true');
 }
