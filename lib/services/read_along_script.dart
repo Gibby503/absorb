@@ -2,7 +2,7 @@
 ///
 /// epub.js annotations are an SVG overlay drawn on top of the page, so they
 /// can only ever box or underline text - they cannot repaint the words
-/// themselves. This wraps the current sentence in one span per word and
+/// themselves. This wraps the current sentence in one inline element per word and
 /// drives everything after that with CSS classes, so the tint rolls from
 /// word to word and fades in on a new sentence through ordinary CSS
 /// transitions instead of repainting. The spans are unwrapped again when the
@@ -237,7 +237,7 @@ const String _body = r'''
 
   RA.unwrap = function(doc) {
     try {
-      var els = doc.querySelectorAll('span.absorb-ra');
+      var els = doc.querySelectorAll('absorb-highlight.absorb-ra');
       var list = [];
       for (var i = 0; i < els.length; i++) list.push(els[i]);
       RA.unwrapSpans(list);
@@ -261,11 +261,10 @@ const String _body = r'''
       var target = node;
       if (local > 0) target = target.splitText(local);
       if (localEnd - local < target.textContent.length) target.splitText(localEnd - local);
-      var span = doc.createElement('span');
+      // An app-only element avoids the book's span rules without setting
+      // font-size, which can suppress iOS WebKit's text autosizing.
+      var span = doc.createElement('absorb-highlight');
       span.className = cls + ' absorb-ra absorb-ra-in';
-      // These spans only paint the words. A book's rules for its own spans
-      // must not change the size of text when it gets a read-along wrapper.
-      span.style.setProperty('font-size', 'inherit', 'important');
       target.parentNode.insertBefore(span, target);
       span.appendChild(target);
       made.push(span);
