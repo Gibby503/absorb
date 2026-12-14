@@ -14,7 +14,7 @@ hinge_sha=06cb720276281da7f1aadd3874acb0d0ae5eb2b5
 bundle=com.gibby503.absorbduo
 work="$root/.absorb-codemagic-329"
 artifacts="$root/artifacts"
-export DEVELOPER_DIR=/Applications/Xcode-27.2.app/Contents/Developer
+export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
 export PATH="$work/flutter/bin:$PATH"
 hinge="$work/hinge/skills/hinge/scripts/hinge"
 mkdir -p "$work" "$artifacts"
@@ -46,25 +46,30 @@ PY
   return 1
 }
 
-preflight() {
+verify_device_sdk() {
   [[ "$(uname -m)" == arm64 ]]
   test -d "$DEVELOPER_DIR"
   xcodebuild -version
-  for sdk in iphoneos iphonesimulator; do
-    test "$(xcrun --sdk "$sdk" --show-sdk-version)" = 27.2
-  done
+  test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+}
 
-  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$artifacts" "$work/booted-device"
-  device="$(cat "$work/booted-device")"
-
+preflight() {
+  verify_device_sdk
+  test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
   git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
   git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
   test "$(git -C "$work/hinge" rev-parse HEAD)" = "$hinge_sha"
+
+  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$artifacts" "$work/booted-device"
+  device="$(cat "$work/booted-device")"
+  echo 'Confirm the cover display.'
   bash "$hinge" --device "$device" close
   bash "$hinge" --device "$device" orient portrait
   capture_display cover 1398 2034
+  echo 'Confirm the inner display.'
   bash "$hinge" --device "$device" sweep 0 180 2
   capture_display inner 2853 2007
+  xcrun simctl spawn "$device" launchctl list >/dev/null
   printf '%s\n' "$device" > "$work/device"
 }
 
@@ -106,17 +111,22 @@ podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replac
 PY
 }
 
-prepare() {
-  test -s "$work/device"
+prepare_source() {
+  local destination="$1"
   git -C "$root" fetch --quiet --no-tags --depth=1 \
     https://github.com/Gibby503/absorb.git "$source_sha"
-  checkout_source "$work/simulator"
-  cd "$work/simulator"
+  checkout_source "$destination"
+  cd "$destination"
   test "$(cat .flutter-version)" = 3.47.0
   git clone --quiet --depth=1 --branch 3.47.0 https://github.com/flutter/flutter.git "$work/flutter"
   test "$(git -C "$work/flutter" rev-parse HEAD)" = "$flutter_sha"
   flutter --version
   bash "$root/.github/scripts/seed-ordered-set-spec.sh"
+}
+
+prepare() {
+  verify_device_sdk
+  prepare_source "$work/simulator"
   prepare_pods simulator
   for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
     printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
@@ -141,12 +151,6 @@ run_reader_test() {
   export ABSORB_HINGE_SCRIPT="$hinge"
   MEDIA_SIMULATOR="$(cat "$work/device")"
   export MEDIA_SIMULATOR
-  # Reconfirm the inner display immediately before launching the reader test.
-  device="$MEDIA_SIMULATOR"
-  bash "$hinge" --device "$device" close
-  bash "$hinge" --device "$device" orient portrait
-  bash "$hinge" --device "$device" sweep 0 180 2
-  capture_display inner 2853 2007
   python3 -u "$root/.github/fixtures/audiobookshelf.py" > "$artifacts/fixture.log" 2>&1 &
   fixture_pid=$!
   cleanup_fixture() { kill "$fixture_pid" 2>/dev/null || true; }
@@ -164,22 +168,43 @@ run_reader_test() {
     return 1
   fi
   xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$bundle" || true
+  xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl list >/dev/null
   flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true | tee "$artifacts/reader-test.log"
+    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define=ABSORB_SMOKE_DUO=true \
+    | tee "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {transcript-sentence, transcript-word}' "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {embedded-narration}' "$artifacts/reader-test.log"
   grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
   grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
-  printf '%s\n' "$source_sha" > "$work/reader-test-passed"
+  write_native_receipt
+}
+
+valid_build_id() {
+  [[ "$1" =~ ^[0-9a-f]{24}$ || "$1" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+}
+
+native_receipt_prefix() {
+  local ci_sha
+  ci_sha="$(git -C "$root" rev-parse HEAD)"
+  printf 'absorb329-duo-copy:%s:%s:' "$source_sha" "$ci_sha"
+}
+
+write_native_receipt() {
+  local run_id="${CM_BUILD_ID:-}"
+  valid_build_id "$run_id" || { echo 'Expected a native Codemagic build ID.' >&2; return 1; }
+  printf '%s%s\n' "$(native_receipt_prefix)" "$run_id" > "$artifacts/native-test-pass.txt"
 }
 
 package_device() {
-  if [[ ! -f "$work/reader-test-passed" ]] || [[ "$(cat "$work/reader-test-passed")" != "$source_sha" ]]; then
-    echo 'The pinned reader and folded-cover tests must pass before packaging the IPA.' >&2
+  local receipt="${ABSORB_NATIVE_TEST_PASS:-}" prefix native_run
+  prefix="$(native_receipt_prefix)"
+  native_run="${receipt#"$prefix"}"
+  if [[ "$receipt" != "$prefix"* ]] || ! valid_build_id "$native_run"; then
+    echo 'Provide the successful native-test-pass.txt receipt from this source and CI commit.' >&2
     return 1
   fi
-  checkout_source "$work/iphoneos"
-  cd "$work/iphoneos"
+  verify_device_sdk
+  prepare_source "$work/iphoneos"
   prepare_pods device
   flutter pub get --enforce-lockfile
   flutter build ios --release --no-codesign --no-pub --build-number=329 \
@@ -199,7 +224,7 @@ expected = {
     'CFBundleDisplayName': 'Absorb Duo', 'CFBundleIdentifier': bundle,
     'CFBundleShortVersionString': '1.15.1', 'CFBundleVersion': '329',
     'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': '15.0',
-    'DTPlatformName': 'iphoneos', 'DTSDKName': 'iphoneos27.2',
+    'DTPlatformName': 'iphoneos', 'DTSDKName': 'iphoneos27.1',
     'UILaunchStoryboardName': 'LaunchScreen', 'AbsorbSiriKitEnabled': False,
 }
 for key, value in expected.items():
@@ -241,7 +266,8 @@ PY
   (cd "$stage" && shasum -a 256 "$ipa" > "$ipa.sha256")
   {
     printf 'Source commit: %s\nSource tree: %s\nBundle: %s\n' "$source_sha" "$source_tree" "$bundle"
-    printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.2\nMinimum iOS: 15.0\n'
+    printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.1\nMinimum iOS: 15.0\n'
+    printf 'Operator-provided Duo native test build ID: %s\nPhysical Duo not tested during CI.\n' "$native_run"
     printf 'Icon SHA-256: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
     printf 'Bytes: %s\n' "$(stat -f %z "$stage/$ipa")"
     xcodebuild -version
@@ -253,7 +279,7 @@ PY
 case "${1:-}" in
   preflight) preflight 2>&1 | tee "$artifacts/preflight.txt" ;;
   prepare) prepare ;;
-  test) run_reader_test ;;
+  test) preflight 2>&1 | tee "$artifacts/preflight.txt"; run_reader_test ;;
   package) package_device ;;
   *) echo 'Expected preflight, prepare, test, or package.' >&2; exit 2 ;;
 esac

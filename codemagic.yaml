@@ -1,39 +1,53 @@
 workflows:
   absorb-duo-329-preflight:
-    name: Absorb Duo 329 - simulator preflight
+    name: Absorb Duo 329 - Xcode 27.1 hinge preflight
     instance_type: mac_mini_m2
     max_build_duration: 10
     environment:
-      xcode: '27.2'
+      xcode: '27.1'
     scripts:
-      - name: Verify Xcode, both Duo displays and the hinge
+      - name: Verify the Duo session and both active displays
         script: bash .github/scripts/codemagic-absorb-329.sh preflight
     artifacts:
       - artifacts/preflight.txt
       - artifacts/sim-boot-*.log
       - artifacts/duo-*.png
 
-  absorb-duo-329-test-and-ipa:
-    name: Absorb Duo 329 - verify reader and build unsigned IPA
+  absorb-duo-329-native-271:
+    name: Absorb Duo 329 - native Copy, privacy and fold tests
     instance_type: mac_mini_m2
-    max_build_duration: 70
+    max_build_duration: 55
     environment:
-      xcode: '27.2'
+      xcode: '27.1'
     scripts:
-      - name: Verify Xcode, both Duo displays and the hinge
-        script: bash .github/scripts/codemagic-absorb-329.sh preflight
-      - name: Pin app source and Flutter, and prepare the simulator test
+      - name: Prepare pinned source and dependencies before simulator startup
         script: bash .github/scripts/codemagic-absorb-329.sh prepare
-      - name: Test clipboard capture, glyph metrics, folded cover and playback
+      - name: Boot late, verify both displays and test the native reader
         script: bash .github/scripts/codemagic-absorb-329.sh test
-      - name: Build and inspect the unsigned arm64 device IPA
-        script: bash .github/scripts/codemagic-absorb-329.sh package
     artifacts:
       - artifacts/preflight.txt
       - artifacts/sim-boot-*.log
       - artifacts/duo-*.png
       - artifacts/reader-test.log
       - artifacts/fixture.log
+      - artifacts/native-test-pass.txt
+
+  absorb-duo-329-package-271:
+    name: Absorb Duo 329 - unsigned arm64 IPA after native test review
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      native_test_pass:
+        description: Paste native-test-pass.txt from a successful Duo reader run at this commit.
+        type: string
+    environment:
+      xcode: '27.1'
+      vars:
+        ABSORB_NATIVE_TEST_PASS: ${{ inputs.native_test_pass }}
+    scripts:
+      - name: Check the reviewed native test receipt and build the unsigned device IPA
+        script: bash .github/scripts/codemagic-absorb-329.sh package
+    artifacts:
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa.sha256
       - artifacts/build-info.txt

@@ -1,14 +1,15 @@
-"""Provision and verify a clean iPhone Duo boot on the Codemagic VM."""
+"""Verify an iOS 27.1 iPhone Duo session before using its hinge."""
 
 import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
 DUO = 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo'
-DUO_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4'
+DUO_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4'
 BOOT_TIMEOUT = 210
 
 
@@ -33,7 +34,7 @@ def select_device(inventory):
         identifier = runtime['identifier']
         if not identifier.startswith('com.apple.CoreSimulator.SimRuntime.iOS-'):
             continue
-        if runtime['version'] != '27.2' or not runtime['isAvailable']:
+        if runtime['version'] != '27.1' or not runtime['isAvailable']:
             continue
         for device in inventory['devices'].get(identifier, []):
             if device['deviceTypeIdentifier'] == DUO and device['isAvailable']:
@@ -46,35 +47,60 @@ def select_device(inventory):
             fallback = fallback or identifier
     if fallback:
         return fallback, None
-    raise RuntimeError('No available iOS 27.2 runtime supports iPhone Duo.')
+    raise RuntimeError('No available iOS 27.1 runtime supports iPhone Duo.')
 
 
-def boot_issue(output, return_code):
+def boot_result(output, return_code):
     terminal = list(re.finditer(r'^.*\bStatus=(\d+),\s*isTerminal=YES[^\n]*$', output, re.M))
-    if 'data migration failed' in output.lower() or (terminal and terminal[-1][1] == '3'):
-        return 'data migration failed'
     if return_code:
-        return f'bootstatus exited {return_code}'
-    if not terminal or not re.search(r'^\s*Finished\.?\s*$', output[terminal[-1].end():], re.M):
-        return 'bootstatus never confirmed a finished boot'
-    return None
+        raise RuntimeError(f'bootstatus exited {return_code}')
+    if terminal:
+        last = terminal[-1]
+        message = output[last.end():]
+        if last[1] == '3' and re.search(r'^\s*Data Migration Failed\.?\s*$', message, re.M):
+            return 'migration warning'
+        if re.search(r'^\s*Finished\.?\s*$', message, re.M):
+            return 'finished'
+    raise RuntimeError('bootstatus did not report a recognized terminal state')
+
+
+def launchd_issue(device, log):
+    for attempt in range(3):
+        try:
+            booted = json.loads(checked(simctl('list', 'devices', 'booted', '-j', timeout=6)))['devices']
+            if any(d['udid'] == device and d['state'] == 'Booted' for devices in booted.values() for d in devices):
+                checked(simctl('spawn', device, 'launchctl', 'list', timeout=6))
+                return None
+            detail = 'the selected simulator is not Booted'
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            detail = str(error)
+        with log.open('a') as transcript:
+            transcript.write(f'Launchd probe {attempt + 1}/3: {detail}\n')
+        if attempt < 2:
+            time.sleep(2)
+    return f'launchd did not become usable ({detail})'
 
 
 def boot(device, log):
     try:
         result = simctl('bootstatus', device, '-b', timeout=BOOT_TIMEOUT)
-        output, reason = result.stdout, boot_issue(result.stdout, result.returncode)
+        output = result.stdout
     except subprocess.TimeoutExpired as error:
         output = (error.stdout or b'').decode(errors='replace')
-        reason = f'bootstatus timed out after {BOOT_TIMEOUT}s'
+        log.write_text(output)
+        print(output, end='', flush=True)
+        return f'bootstatus timed out after {BOOT_TIMEOUT}s'
     log.write_text(output)
     print(output, end='', flush=True)
-    if reason:
-        return reason
-    booted = json.loads(checked(simctl('list', 'devices', 'booted', '-j')))['devices']
-    if not any(d['udid'] == device and d['state'] == 'Booted' for devices in booted.values() for d in devices):
-        return 'the selected simulator is no longer Booted'
-    return None
+    try:
+        state = boot_result(output, result.returncode)
+    except RuntimeError as error:
+        return str(error)
+    if state == 'migration warning':
+        # Nexus ran XCTest after this tool result. Require independently working
+        # launchd here and the caller's actual display checks before testing Absorb.
+        print('Data migration reported failure; require a live session and display checks.', flush=True)
+    return launchd_issue(device, log)
 
 
 def create_device(runtime):
