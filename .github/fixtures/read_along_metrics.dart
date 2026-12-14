@@ -1,6 +1,9 @@
 const readAlongMetrics = r'''
+window.absorbSizingContent = function() {
+  return rendition.getContents().find(c => c.document.getElementById('p2'));
+};
 window.absorbSizing = function() {
-  const content = rendition.getContents()[0];
+  const content = absorbSizingContent();
   const doc = content.document;
   const view = doc.defaultView;
   const style = element => {
@@ -38,14 +41,17 @@ window.absorbSizing = function() {
   });
 };
 window.absorbSizingPolicy = function(policy) {
-  const doc = rendition.getContents()[0].document;
+  const doc = absorbSizingContent().document;
   doc.getElementById('sizingTestPolicy')?.remove();
   if (policy === 'default') return;
   const css = doc.createElement('style');
   css.id = 'sizingTestPolicy';
-  css.textContent = policy === 'inherit'
-    ? 'span.absorb-ra {font: inherit !important; letter-spacing: inherit !important;}'
-    : 'html, body { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; }';
+  const rules = {
+    inherit: 'span.absorb-ra {font-size: inherit !important;}',
+    'no-adjust': 'html, body { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; }',
+    'book-rule': 'span {font-size: 75% !important;}',
+  };
+  css.textContent = rules[policy];
   doc.head.appendChild(css);
 };
 ''';

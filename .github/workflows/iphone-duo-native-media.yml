@@ -2,34 +2,34 @@ name: Absorb Duo read-along sizing measurements
 
 on:
   workflow_dispatch:
-  push:
-    branches: [iphone-duo-read-along-sizing-verification]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.repository == 'Gibby503/absorb'
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-sizing-verification'
     strategy:
       fail-fast: false
       matrix:
-        restore: ["false"]
-        variant: [duo]
         include:
-          - variant: duo
+          - variant: baseline-326
             source: 01815cfde28a253a8fdc267ee3838e0f8bea2c20
             tree: e17dcd7275c360387f6f89a1b2ca593040db5996
-            bundle: com.gibby503.absorbduo
-    name: Measure WKWebView on iPhone Duo
+            candidate: false
+          - variant: candidate-327
+            source: de27ac200d060f364e0919e7d7d22f511ea2e925
+            tree: 7fdd0fbdc55c954cebcaad105b47cef812222022
+            candidate: true
+    name: Measure WKWebView (${{ matrix.variant }})
     runs-on: xcode-27
     timeout-minutes: 55
     env:
       HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
-      ABSORB_SMOKE_RESTORE: ${{ matrix.restore }}
+      ABSORB_SIZING_CANDIDATE: ${{ matrix.candidate }}
       ABSORB_SOURCE_SHA: ${{ matrix.source }}
       ABSORB_SOURCE_TREE: ${{ matrix.tree }}
-      ABSORB_BUNDLE: ${{ matrix.bundle }}
+      ABSORB_BUNDLE: com.gibby503.absorbduo
       FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
@@ -159,12 +159,12 @@ jobs:
           cat media-check/fixture-health.json
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$ABSORB_BUNDLE" || true
           flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-            --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
+            --dart-define="ABSORB_SIZING_CANDIDATE=$ABSORB_SIZING_CANDIDATE" | tee media-check/test.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-Duo-read-along-sizing
+          name: Absorb-Duo-read-along-sizing-${{ matrix.variant }}
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7

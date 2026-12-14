@@ -27,6 +27,7 @@ const epubId = 'f91d5f43-1d0a-4080-86ef-043c089bd001';
 const itemId = 'f91d5f43-1d0a-4080-86ef-043c089bd002';
 const narratedId = 'f91d5f43-1d0a-4080-86ef-043c089bd004';
 const restore = bool.fromEnvironment('ABSORB_SMOKE_RESTORE');
+const sizingCandidate = bool.fromEnvironment('ABSORB_SIZING_CANDIDATE');
 const coverPreference = 'ereader_show_cover_when_folded';
 
 class _BackupPicker extends FilePicker {
@@ -217,16 +218,37 @@ Future<Map<String, dynamic>> sampleSizing(WidgetTester tester, String key) async
   return data;
 }
 
+Future<void> prepareSizing(WidgetTester tester, EpubController controller) async {
+  final webView = controller.webViewController!;
+  await webView.evaluateJavascript(source: '$readAlongMetrics\ntrue;');
+  final watch = Stopwatch()..start();
+  while (watch.elapsed < const Duration(seconds: 25)) {
+    await tester.pump(const Duration(milliseconds: 200));
+    if (await webView.evaluateJavascript(source: 'Boolean(absorbSizingContent())') == true) return;
+  }
+  fail('EPUB chapter is unavailable for typography measurement');
+}
+
+double measuredSize(Map<String, dynamic> sample, String target) {
+  final css = (sample[target] as Map)['css'] as List;
+  return double.parse((css.first as String).replaceFirst('px', ''));
+}
+
 Future<void> measureTranscript(WidgetTester tester, String position) async {
   final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
-  final webView = viewer.epubController.webViewController!;
-  await webView.evaluateJavascript(source: readAlongMetrics);
-  await webView.evaluateJavascript(source: readAlongBootstrap(0xffba4938));
-  for (final policy in ['default', 'no-adjust', 'inherit']) {
+  final controller = viewer.epubController;
+  final webView = controller.webViewController!;
+  await prepareSizing(tester, controller);
+  await webView.evaluateJavascript(source: '${readAlongBootstrap(0xffba4938)}\ntrue;');
+  for (final policy in ['default', 'no-adjust', 'inherit', 'book-rule']) {
+    if (policy == 'book-rule') {
+      await controller.setFontSize(fontSize: 23);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
     await webView.evaluateJavascript(source: 'absorbSizingPolicy("$policy"); __absorbRA.start(); true');
     for (final (mode, wordMode) in [('sentence', false), ('word', true)]) {
       final key = '$position/$policy/transcript-$mode';
-      await sampleSizing(tester, '$key/before');
+      final before = await sampleSizing(tester, '$key/before');
       final match = await webView.evaluateJavascript(
         source: '__absorbRA.locate("The keeper noted the arrival", $wordMode, -1)',
       );
@@ -235,17 +257,31 @@ Future<void> measureTranscript(WidgetTester tester, String position) async {
       final active = await sampleSizing(tester, '$key/active');
       expect((active['marked'] as int), greaterThan(0));
       await webView.evaluateJavascript(source: '__absorbRA.clear(); true');
-      await sampleSizing(tester, '$key/after');
+      final after = await sampleSizing(tester, '$key/after');
+      if (policy == 'book-rule') {
+        final original = measuredSize(before, 'tracked');
+        final activeSize = measuredSize(active, 'tracked');
+        if (sizingCandidate) {
+          expect(activeSize, closeTo(original, 0.01));
+        } else {
+          expect(activeSize, lessThan(original));
+        }
+        expect(measuredSize(active, 'untracked'), closeTo(measuredSize(before, 'untracked'), 0.01));
+        expect(measuredSize(after, 'tracked'), closeTo(original, 0.01));
+      }
     }
   }
   await webView.evaluateJavascript(source: '__absorbRA.stop(); absorbSizingPolicy("default"); true');
+  await controller.setFontSize(fontSize: 16);
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 Future<void> measureNarrated(WidgetTester tester, String position) async {
   final viewer = tester.widget<EpubViewer>(find.byType(EpubViewer).first);
-  final webView = viewer.epubController.webViewController!;
-  await webView.evaluateJavascript(source: readAlongMetrics);
-  await webView.evaluateJavascript(source: narrationBootstrap(0xffba4938));
+  final controller = viewer.epubController;
+  final webView = controller.webViewController!;
+  await prepareSizing(tester, controller);
+  await webView.evaluateJavascript(source: '${narrationBootstrap(0xffba4938)}\ntrue;');
   for (final policy in ['default', 'no-adjust']) {
     await webView.evaluateJavascript(source: 'absorbSizingPolicy("$policy"); __absorbMO.clear(); true');
     final key = '$position/$policy/narrated';
