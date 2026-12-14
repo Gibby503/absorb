@@ -67,11 +67,10 @@ def boot_result(output, return_code):
 def launchd_issue(device, log):
     for attempt in range(3):
         try:
-            booted = json.loads(checked(simctl('list', 'devices', 'booted', '-j', timeout=6)))['devices']
-            if any(d['udid'] == device and d['state'] == 'Booted' for devices in booted.values() for d in devices):
-                checked(simctl('spawn', device, 'launchctl', 'list', timeout=6))
-                return None
-            detail = 'the selected simulator is not Booted'
+            # Probe the selected device directly. Listing every booted device
+            # can stall independently of that simulator's launchd session.
+            checked(simctl('spawn', device, 'launchctl', 'list', timeout=20))
+            return None
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             detail = str(error)
         with log.open('a') as transcript:
@@ -104,7 +103,7 @@ def boot(device, log):
 
 
 def create_device(runtime):
-    device = checked(simctl('create', 'Absorb Duo CI', DUO, runtime)).strip()
+    device = checked(simctl('create', 'Absorb Duo CI', DUO, runtime, timeout=45)).strip()
     if not re.fullmatch(r'[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}', device):
         raise RuntimeError(f'simctl create did not return a device UDID: {device}')
     return device
@@ -116,16 +115,24 @@ def provision(artifacts, device_file):
     for attempt in (1, 2):
         device = existing if attempt == 1 and existing else create_device(runtime)
         print(f'Boot attempt {attempt}/2: iPhone Duo {device} ({runtime})', flush=True)
-        reason = boot(device, artifacts / f'sim-boot-{attempt}.log')
+        log = artifacts / f'sim-boot-{attempt}.log'
+        reason = boot(device, log)
         if reason is None:
             device_file.write_text(device + '\n')
             return
         print(f'Boot attempt {attempt}/2 failed: {reason}.', file=sys.stderr, flush=True)
         if attempt == 1:
-            # Release only the failed device. The fresh one gets its own data directory.
-            shutdown = simctl('shutdown', device)
-            if shutdown.returncode and 'current state: Shutdown' not in shutdown.stdout:
-                checked(shutdown)
+            # Release only the failed device. A stalled shutdown must not
+            # prevent the single bounded attempt with a fresh data directory.
+            try:
+                shutdown = simctl('shutdown', device)
+                if 'current state: Shutdown' not in shutdown.stdout:
+                    checked(shutdown)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                message = f'Could not shut down the first Duo; trying a fresh device: {error}'
+                with log.open('a') as transcript:
+                    transcript.write(f'{message}\n')
+                print(message, file=sys.stderr, flush=True)
     raise RuntimeError('iPhone Duo failed to boot after two attempts. See the simulator boot logs.')
 
 
