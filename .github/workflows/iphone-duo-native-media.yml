@@ -1,4 +1,4 @@
-name: Absorb Duo folded cover and native media
+name: Absorb Duo read-along sizing measurements
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
             source: 01815cfde28a253a8fdc267ee3838e0f8bea2c20
             tree: e17dcd7275c360387f6f89a1b2ca593040db5996
             bundle: com.gibby503.absorbduo
-    name: Native media ${{ matrix.variant }} with restore=${{ matrix.restore }}
+    name: Measure WKWebView on iPhone Duo
     runs-on: xcode-27
     timeout-minutes: 55
     env:
@@ -107,7 +107,8 @@ jobs:
             printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
           done
           mkdir -p integration_test
-          cp ../diagnostics/.github/fixtures/native_media_smoke.dart integration_test/native_media_smoke_test.dart
+          cp ../diagnostics/.github/fixtures/read_along_metrics.dart integration_test/read_along_metrics.dart
+          cp ../diagnostics/.github/fixtures/read_along_sizing.dart integration_test/read_along_sizing_test.dart
           python3 - <<'PY'
           from pathlib import Path
           file = Path("pubspec.yaml")
@@ -116,7 +117,7 @@ jobs:
           PY
           flutter pub get
 
-      - name: Verify folded cover, EPUB resume, read-along, and native audio
+      - name: Measure active and inactive EPUB glyphs on both displays
         timeout-minutes: 42
         run: |
           set -euo pipefail
@@ -156,13 +157,13 @@ jobs:
           fi
           cat media-check/fixture-health.json
           xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$ABSORB_BUNDLE" || true
-          flutter test integration_test/native_media_smoke_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+          flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
             --dart-define="ABSORB_SMOKE_RESTORE=$ABSORB_SMOKE_RESTORE" | tee media-check/test.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: Absorb-${{ matrix.variant }}-media-restore-${{ matrix.restore }}
+          name: Absorb-Duo-read-along-sizing
           path: source/media-check/
           if-no-files-found: warn
           retention-days: 7
