@@ -54,32 +54,8 @@ preflight() {
     test "$(xcrun --sdk "$sdk" --show-sdk-version)" = 27.2
   done
 
-  xcrun simctl list -j > "$work/simulators.json"
-  python3 - "$work/simulators.json" > "$work/device-details" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-inventory = json.loads(Path(sys.argv[1]).read_text())
-for runtime in inventory['runtimes']:
-    identifier = runtime['identifier']
-    if not identifier.startswith('com.apple.CoreSimulator.SimRuntime.iOS-'):
-        continue
-    if runtime['version'] != '27.2' or not runtime['isAvailable']:
-        continue
-    for device in inventory['devices'].get(identifier, []):
-        if (device['name'] == 'iPhone Duo' and device['isAvailable']
-                and device['deviceTypeIdentifier'] == 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo'):
-            print(device['udid'], device['state'], identifier)
-            sys.exit(0)
-raise SystemExit('The iPhone Duo device on an available iOS 27.2 runtime is required.')
-PY
-  read -r device state runtime < "$work/device-details"
-  printf 'iPhone Duo: %s (%s)\n' "$device" "$runtime"
-  if [[ "$state" != Booted ]]; then
-    xcrun simctl boot "$device"
-  fi
-  xcrun simctl bootstatus "$device" -b
+  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$artifacts" "$work/booted-device"
+  device="$(cat "$work/booted-device")"
 
   git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
   git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
