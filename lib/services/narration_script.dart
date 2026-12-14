@@ -136,6 +136,7 @@ const String _body = r'''
   MO.clear = function() {
     if (MO.cur) {
       try { MO.cur.classList.remove('absorb-mo-on'); } catch (e) {}
+      window.__absorbSizingCapture?.cleared(MO.cur.ownerDocument);
       MO.cur = null;
     }
   };
@@ -151,9 +152,12 @@ const String _body = r'''
     if (!el) { MO.clear(); return 'missing'; }
     if (MO.cur !== el) {
       MO.clear();
+      var capture = window.__absorbSizingCapture;
+      capture?.narration(el, MO.eink ? 'underline' : (MO.ink ? 'ink-requested' : 'classic'));
       MO.style(el.ownerDocument);
       el.classList.add('absorb-mo-on');
       MO.cur = el;
+      capture?.active(el.ownerDocument);
     }
     // The whole sentence is written at once. Ending on the page in view, or
     // on the next one where the blind shows it, it is on screen.

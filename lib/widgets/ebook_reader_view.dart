@@ -35,6 +35,7 @@ import '../services/progress_sync_service.dart';
 import '../services/reader_font_service.dart';
 import '../services/scoped_prefs.dart';
 import '../services/lyrics_service.dart';
+import '../services/read_along_diagnostics.dart';
 import '../services/read_along_script.dart';
 import '../services/read_listen_sync.dart';
 import '../services/ebook_history.dart';
@@ -514,6 +515,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
   // Opening a book on the cover screen goes straight into the reader. Only a
   // fold observed while this reader is open can put the cover over the page.
   bool _dismissedFoldedCover = true;
+  Map<String, Object?>? _readAlongCaptureStart;
 
   // Gates the WebView mount until the entering route animation completes, so
   // the heavy platform view doesn't stutter the open transition.
@@ -3247,6 +3249,63 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     );
   }
 
+  Map<String, Object?> _readAlongCaptureContext() {
+    final view = View.of(context);
+    return {
+      'displayPx': [view.physicalSize.width, view.physicalSize.height],
+      'displayScale': view.devicePixelRatio,
+      'folded': _folded,
+      'baseFontPx': _fontSize,
+      'sideMarginPx': _marginH,
+      'scroll': _scroll,
+      'spread': _spread.name,
+      'sentenceView': _sentenceMode,
+      'readAlong': _readAlongOn,
+    };
+  }
+
+  Future<bool> _startReadAlongSizeCapture() async {
+    final wc = _epubController?.webViewController;
+    if (wc == null) return false;
+    final start = _readAlongCaptureContext();
+    try {
+      final ready = await wc.evaluateJavascript(source: readAlongSizingCapture);
+      if (!mounted || ready != true) return false;
+      _readAlongCaptureStart = start;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<int?> _copyReadAlongSizeCapture() async {
+    final start = _readAlongCaptureStart;
+    final wc = _epubController?.webViewController;
+    if (start == null || wc == null) return null;
+    final end = _readAlongCaptureContext();
+    try {
+      final result = await wc.evaluateJavascript(
+        source: 'window.__absorbSizingCapture?.finish()',
+      );
+      if (!mounted) return null;
+      _readAlongCaptureStart = null;
+      if (result is! String) return null;
+      final data = jsonDecode(result) as Map<String, dynamic>;
+      final system = RegExp(r'\d+\.\d+(?:\.\d+)?')
+          .firstMatch(Platform.operatingSystemVersion)?.group(0);
+      await Clipboard.setData(ClipboardData(text: jsonEncode({
+        'capture': 'Absorb Duo Read Along size',
+        'iOS': system,
+        'start': start,
+        'copy': end,
+        'reader': data,
+      })));
+      return (data['events'] as List).length;
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _showSettingsSheet() {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
@@ -3519,6 +3578,36 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
 
                 if (_settingsTab == 2) ...[
                 const SizedBox(height: 8),
+                if (readAlongDiagnosticsEnabled && AppPlatform.isIOS)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(_readAlongCaptureStart == null
+                        ? Icons.straighten_outlined : Icons.copy_rounded),
+                    title: Text(_readAlongCaptureStart == null
+                        ? 'Start Read Along size capture' : 'Copy Read Along size capture'),
+                    subtitle: Text(_readAlongCaptureStart == null
+                        ? 'Records up to four highlights for 45 seconds. Captures measurements only.'
+                        : 'Copies the measurements to the clipboard so you can share them.'),
+                    onTap: () async {
+                      if (_readAlongCaptureStart == null) {
+                        final started = await _startReadAlongSizeCapture();
+                        if (!ctx.mounted || !mounted) return;
+                        if (started) Navigator.pop(ctx);
+                        showOverlayToast(context, started
+                            ? 'Play until the text shrinks, then return here to copy the capture.'
+                            : 'Couldn’t start the capture. Wait for the EPUB to open and try again.');
+                      } else {
+                        final count = await _copyReadAlongSizeCapture();
+                        if (!ctx.mounted || !mounted) return;
+                        setSheetState(() {});
+                        showOverlayToast(context, switch (count) {
+                          null => 'Capture unavailable. Start another capture and try again.',
+                          0 => 'Copied. No Read Along highlights were captured.',
+                          _ => 'Read Along size capture copied.',
+                        });
+                      }
+                    },
+                  ),
                 if (_folded != null)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,

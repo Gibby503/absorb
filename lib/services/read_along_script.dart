@@ -463,6 +463,7 @@ const String _body = r'''
   RA.clearDoc = function(doc) {
     if (!doc) return;
     RA.unwrap(doc);
+    window.__absorbSizingCapture?.cleared(doc);
   };
 
   RA.clear = function() {
@@ -660,6 +661,8 @@ const String _body = r'''
           RA.cur = null;
           map = RA.nodeMap(doc);
         }
+        var capture = window.__absorbSizingCapture;
+        capture?.transcript(map, words[first], byWord, RA.eink ? 'underline' : (ink ? 'ink' : 'classic'));
         RA.style(doc);
         var spans = [], wordRanges = null, wordFirst = 0;
         if (wordMode && words.length) {
@@ -726,6 +729,7 @@ const String _body = r'''
         };
         try { window.requestAnimationFrame(dropIn); } catch (e2) {}
         setTimeout(dropIn, 60);
+        capture?.active(doc);
         break;
       }
     } catch (e) { out.err = String(e); }
