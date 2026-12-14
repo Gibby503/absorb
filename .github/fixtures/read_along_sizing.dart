@@ -243,7 +243,9 @@ void expectSameTypography(
       reason: '$label: $target computed size');
     final rect = (actual[target]['glyphs'] as List).single as List;
     final original = (expected[target]['glyphs'] as List).single as List;
-    expect(rect[2], closeTo(original[2] as num, 1.1), reason: '$label: $target word width');
+    // Splitting a word into its own text run can change fractional glyph
+    // spacing. The 326 reference varied by up to 1.37 px without resizing.
+    expect(rect[2], closeTo(original[2] as num, 2.0), reason: '$label: $target word width');
     expect(rect[3], closeTo(original[3] as num, 0.5), reason: '$label: $target word height');
   }
 }
