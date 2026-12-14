@@ -2,10 +2,21 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-[[ "${CM_BRANCH:-}" == iphone-duo-read-along-codemagic && "${CM_TRIGGER_SOURCE:-}" == api ]] || {
-  echo 'Run this workflow manually on iphone-duo-read-along-codemagic.' >&2
-  exit 1
-}
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  [[ "${GITHUB_REPOSITORY:-}" == Gibby503/absorb &&
+     "${GITHUB_REF:-}" == refs/heads/iphone-duo-329-github-ci &&
+     "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || {
+    echo 'Dispatch this workflow on Gibby503/absorb:iphone-duo-329-github-ci.' >&2
+    exit 1
+  }
+  export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+else
+  [[ "${CM_BRANCH:-}" == iphone-duo-read-along-codemagic && "${CM_TRIGGER_SOURCE:-}" == api ]] || {
+    echo 'Run this workflow manually on iphone-duo-read-along-codemagic.' >&2
+    exit 1
+  }
+  export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
+fi
 
 source_sha=ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
 source_tree=a88d6b3e041205253a774847a3d7b9505544120c
@@ -14,7 +25,6 @@ hinge_sha=06cb720276281da7f1aadd3874acb0d0ae5eb2b5
 bundle=com.gibby503.absorbduo
 work="$root/.absorb-codemagic-329"
 artifacts="$root/artifacts"
-export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
 export PATH="$work/flutter/bin:$PATH"
 hinge="$work/hinge/skills/hinge/scripts/hinge"
 mkdir -p "$work" "$artifacts"
@@ -191,17 +201,34 @@ native_receipt_prefix() {
 
 write_native_receipt() {
   local run_id="${CM_BUILD_ID:-}"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    printf '%s%s:%s\n' "$(native_receipt_prefix)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$artifacts/native-test-pass.txt"
+    return
+  fi
   valid_build_id "$run_id" || { echo 'Expected a native Codemagic build ID.' >&2; return 1; }
   printf '%s%s\n' "$(native_receipt_prefix)" "$run_id" > "$artifacts/native-test-pass.txt"
 }
 
 package_device() {
-  local receipt="${ABSORB_NATIVE_TEST_PASS:-}" prefix native_run
+  local receipt="${ABSORB_NATIVE_TEST_PASS:-}" prefix native_run validation
   prefix="$(native_receipt_prefix)"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    if [[ ! -s "$work/github-native-pass.txt" ]]; then
+      echo 'The successful GitHub native run must be verified before packaging.' >&2
+      return 1
+    fi
+    receipt="$(cat "$work/github-native-pass.txt")"
+  fi
   native_run="${receipt#"$prefix"}"
-  if [[ "$receipt" != "$prefix"* ]] || ! valid_build_id "$native_run"; then
-    echo 'Provide the successful native-test-pass.txt receipt from this source and CI commit.' >&2
-    return 1
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    [[ "$receipt" == "$prefix"* && "$native_run" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || return 1
+    validation="Verified GitHub Duo native run ${native_run%:*}, attempt ${native_run#*:}"
+  else
+    if [[ "$receipt" != "$prefix"* ]] || ! valid_build_id "$native_run"; then
+      echo 'Provide the successful native-test-pass.txt receipt from this source and CI commit.' >&2
+      return 1
+    fi
+    validation="Operator-provided Codemagic Duo native test build ID $native_run"
   fi
   verify_device_sdk
   prepare_source "$work/iphoneos"
@@ -267,7 +294,7 @@ PY
   {
     printf 'Source commit: %s\nSource tree: %s\nBundle: %s\n' "$source_sha" "$source_tree" "$bundle"
     printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.1\nMinimum iOS: 15.0\n'
-    printf 'Operator-provided Duo native test build ID: %s\nPhysical Duo not tested during CI.\n' "$native_run"
+    printf 'Native validation: %s\nPhysical Duo not tested during CI.\n' "$validation"
     printf 'Icon SHA-256: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
     printf 'Bytes: %s\n' "$(stat -f %z "$stage/$ipa")"
     xcodebuild -version
@@ -280,6 +307,11 @@ case "${1:-}" in
   preflight) preflight 2>&1 | tee "$artifacts/preflight.txt" ;;
   prepare) prepare ;;
   test) preflight 2>&1 | tee "$artifacts/preflight.txt"; run_reader_test ;;
+  verify-native)
+    [[ "${GITHUB_ACTIONS:-}" == true ]]
+    python3 "$root/.github/scripts/verify-329-native-run.py" "${ABSORB_NATIVE_RUN_ID:-}" \
+      "$source_sha" "$(git -C "$root" rev-parse HEAD)" "$work/github-native-pass.txt"
+    ;;
   package) package_device ;;
-  *) echo 'Expected preflight, prepare, test, or package.' >&2; exit 2 ;;
+  *) echo 'Expected preflight, prepare, test, verify-native, or package.' >&2; exit 2 ;;
 esac

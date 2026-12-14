@@ -1,4 +1,4 @@
-name: Absorb Duo reader size capture verification
+name: Absorb Duo 329 - iOS 27.1 native diagnostics
 
 on:
   workflow_dispatch:
@@ -6,152 +6,41 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: absorb-duo-329-native-271-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-read-along-capture-verification'
-    name: Verify capture on iPhone Duo
+  native:
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-ci'
+    name: Native Copy, privacy and Duo geometry
     runs-on: xcode-27
     timeout-minutes: 55
-    env:
-      HINGE_SHA: 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
-      ABSORB_SOURCE_SHA: ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
-      ABSORB_SOURCE_TREE: a88d6b3e041205253a774847a3d7b9505544120c
-      ABSORB_BUNDLE: com.gibby503.absorbduo
-      FLUTTER_SHA: 4cf24164269a5ebf0c16a028a00727d0e77bbb05
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-
-    defaults:
-      run:
-        working-directory: source
-
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          path: diagnostics
           persist-credentials: false
-
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ env.ABSORB_SOURCE_SHA }}
-          path: source
-          persist-credentials: false
-
-      - name: Verify source and install Flutter
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$ABSORB_SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = "$ABSORB_SOURCE_TREE"
-          test "$(cat .flutter-version)" = 3.47.0
-          xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
-          git clone --quiet --depth 1 --branch 3.47.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_SHA"
-          "$RUNNER_TEMP/flutter/bin/flutter" --version
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-
-      - name: Boot a clean iOS simulator
-        run: |
-          set -euo pipefail
-          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; runtime=json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"]; print(next(d["udid"] for d in runtime if d["name"] == "iPhone Duo"))')"
-          echo "MEDIA_SIMULATOR=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
-          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
-          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach "$HINGE_SHA"
-          test "$(git -C "$RUNNER_TEMP/hinge" rev-parse HEAD)" = "$HINGE_SHA"
-
-      - name: Seed the upstream OrderedSet pod metadata
-        run: bash ../diagnostics/.github/scripts/seed-ordered-set-spec.sh
-
-      - name: Prepare the test entry point and arm64 dependencies
-        run: |
-          set -euo pipefail
-          # Give Pods the same minimum as Runner before Flutter generates Pods.xcodeproj.
-          python3 - <<'PY'
-          from pathlib import Path
-          podfile = Path("ios/Podfile")
-          original = podfile.read_text()
-          placeholder = "# platform :ios, '13.0'"
-          assert original.count(placeholder) == 1
-          hook = "    flutter_additional_ios_build_settings(target)\n  end\nend"
-          assert original.count(hook) == 1
-          floor = """    flutter_additional_ios_build_settings(target)
-            end
-            minimum = Gem::Version.new('15.0')
-            configurations = installer.pods_project.build_configurations +
-              installer.pods_project.targets.flat_map(&:build_configurations)
-            configurations.each do |configuration|
-              settings = configuration.build_settings
-              # The Whisper pod vendors the Apple ARM backend and excludes x86 sources.
-              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
-              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
-              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
-                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
-              end
-            end
-          end"""
-          podfile.write_text(original.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
-          PY
-          for config in ios/Flutter/Debug.xcconfig ios/Flutter/Release.xcconfig; do
-            printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> "$config"
-          done
-          mkdir -p integration_test
-          cp ../diagnostics/.github/fixtures/read_along_metrics.dart integration_test/read_along_metrics.dart
-          cp ../diagnostics/.github/fixtures/read_along_sizing.dart integration_test/read_along_sizing_test.dart
-          python3 - <<'PY'
-          from pathlib import Path
-          file = Path("pubspec.yaml")
-          source = file.read_text()
-          file.write_text(source.replace("dev_dependencies:\n", "dev_dependencies:\n  integration_test:\n    sdk: flutter\n"))
-          PY
-          flutter pub get
-
-      - name: Measure active and inactive EPUB glyphs on both displays
-        timeout-minutes: 42
-        run: |
-          set -euo pipefail
-          mkdir -p media-check
-          export ABSORB_HINGE_SCRIPT="$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge"
-          xcrun simctl bootstatus "$MEDIA_SIMULATOR" -b
-          bash "$ABSORB_HINGE_SCRIPT" --device "$MEDIA_SIMULATOR" close
-          bash "$ABSORB_HINGE_SCRIPT" --device "$MEDIA_SIMULATOR" orient portrait
-          bash "$ABSORB_HINGE_SCRIPT" --device "$MEDIA_SIMULATOR" sweep 0 180 2
-          sleep 3
-          python3 -u ../diagnostics/.github/fixtures/audiobookshelf.py > media-check/audiobookshelf.log 2>&1 &
-          fixture_pid=$!
-          capture() {
-            kill "$fixture_pid" 2>/dev/null || true
-            xcrun simctl io "$MEDIA_SIMULATOR" screenshot --display=1 media-check/final.png || true
-            xcrun simctl spawn "$MEDIA_SIMULATOR" log show --style compact --last 15m \
-              --predicate "process == \"Runner\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"$ABSORB_BUNDLE\")" \
-              > media-check/simulator.log 2>&1 || true
-            for report in ~/Library/Logs/DiagnosticReports/Runner*.ips; do
-              if [[ -f "$report" ]]; then cp "$report" media-check/; fi
-            done
-          }
-          trap capture EXIT
-          ready=false
-          for attempt in $(seq 1 60); do
-            if curl --silent --fail --max-time 2 http://127.0.0.1:8765/ping > media-check/fixture-health.json; then
-              ready=true
-              break
-            fi
-            if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi
-            sleep 2
-          done
-          if [[ "$ready" != true ]]; then
-            cat media-check/audiobookshelf.log >&2
-            echo "The synthetic server did not become ready." >&2
-            exit 1
-          fi
-          cat media-check/fixture-health.json
-          xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$ABSORB_BUNDLE" || true
-          flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-            --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true | tee media-check/test.log
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - name: Pin build 329 source and prepare before booting iOS
+        run: bash .github/scripts/codemagic-absorb-329.sh prepare
+      - name: Boot iOS 27.1 late and test both Duo displays and the native reader
+        run: bash .github/scripts/codemagic-absorb-329.sh test
+      - name: Preserve simulator and reader evidence
         if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Absorb-Duo-read-along-size-capture-329
-          path: source/media-check/
+          name: absorb-329-duo-271-evidence-${{ github.run_attempt }}
+          path: |
+            artifacts/preflight.txt
+            artifacts/sim-boot-*.log
+            artifacts/duo-*.png
+            artifacts/fixture.log
+            artifacts/reader-test.log
           if-no-files-found: warn
+          retention-days: 7
+      - name: Record a passing native test receipt
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: absorb-329-native-pass-${{ github.run_attempt }}
+          path: artifacts/native-test-pass.txt
+          if-no-files-found: error
           retention-days: 7
