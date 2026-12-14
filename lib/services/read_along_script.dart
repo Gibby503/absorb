@@ -263,6 +263,9 @@ const String _body = r'''
       if (localEnd - local < target.textContent.length) target.splitText(localEnd - local);
       var span = doc.createElement('span');
       span.className = cls + ' absorb-ra absorb-ra-in';
+      // These spans only paint the words. A book's rules for its own spans
+      // must not change the size of text when it gets a read-along wrapper.
+      span.style.setProperty('font-size', 'inherit', 'important');
       target.parentNode.insertBefore(span, target);
       span.appendChild(target);
       made.push(span);
