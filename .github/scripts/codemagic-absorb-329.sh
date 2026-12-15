@@ -4,9 +4,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   [[ "${GITHUB_REPOSITORY:-}" == Gibby503/absorb &&
-     "${GITHUB_REF:-}" == refs/heads/iphone-duo-329-github-ci &&
+     "${GITHUB_REF:-}" == refs/heads/iphone-duo-329-github-runtime-check &&
      "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || {
-    echo 'Dispatch this workflow on Gibby503/absorb:iphone-duo-329-github-ci.' >&2
+    echo 'Dispatch this workflow on Gibby503/absorb:iphone-duo-329-github-runtime-check.' >&2
     exit 1
   }
   export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer

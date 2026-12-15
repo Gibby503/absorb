@@ -1,4 +1,4 @@
-name: Absorb Duo 329 - iOS 27.1 native diagnostics
+name: Absorb Duo 329 - iOS 27.1 runtime mount and native diagnostics
 
 on:
   workflow_dispatch:
@@ -7,34 +7,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: absorb-duo-329-native-271-${{ github.ref }}
+  group: absorb-duo-329-native-runtime-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   native:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-ci'
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-runtime-check'
     name: Native Copy, privacy and Duo geometry
     runs-on: xcode-27
     timeout-minutes: 55
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Start CoreSimulator and settle the iOS 27.1 runtime mount without booting
+        run: |
+          mkdir -p artifacts
+          python3 .github/scripts/check-duo-runtime-mount.py artifacts/runtime-before-prep.jsonl
       - name: Pin build 329 source and prepare before booting iOS
         run: bash .github/scripts/codemagic-absorb-329.sh prepare
+      - name: Verify the runtime is still mounted after Flutter preparation
+        run: python3 .github/scripts/check-duo-runtime-mount.py artifacts/runtime-before-boot.jsonl
       - name: Boot iOS 27.1 late and test both Duo displays and the native reader
         run: bash .github/scripts/codemagic-absorb-329.sh test
+      - name: Preserve bounded host evidence for a simulator failure
+        if: failure()
+        run: |
+          mkdir -p artifacts
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          command = [
+              '/usr/bin/log', 'show', '--last', '15m', '--style', 'compact',
+              '--predicate',
+              '(process == "simdiskimaged" OR process == "cryptexd" OR '
+              'process == "CoreSimulatorService" OR process BEGINSWITH "SimLaunchHost") AND '
+              '(eventMessage CONTAINS[c] "mount" OR eventMessage CONTAINS[c] "invalidat" OR '
+              'eventMessage CONTAINS[c] "session" OR eventMessage CONTAINS[c] "crash")',
+          ]
+          try:
+              result = subprocess.run(command, capture_output=True, text=True, timeout=25)
+              evidence = result.stdout.splitlines()[-140:] + result.stderr.splitlines()[-10:]
+          except (OSError, subprocess.TimeoutExpired) as error:
+              evidence = [str(error)]
+          Path('artifacts/simulator-host.log').write_text('\n'.join(evidence) + '\n')
+          PY
       - name: Preserve simulator and reader evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: absorb-329-duo-271-evidence-${{ github.run_attempt }}
+          name: absorb-329-duo-runtime-evidence-${{ github.run_attempt }}
           path: |
             artifacts/preflight.txt
             artifacts/sim-boot-*.log
             artifacts/duo-*.png
             artifacts/fixture.log
             artifacts/reader-test.log
+            artifacts/runtime-*.jsonl
+            artifacts/simulator-host.log
           if-no-files-found: warn
           retention-days: 7
       - name: Record a passing native test receipt
