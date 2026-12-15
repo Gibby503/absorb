@@ -86,6 +86,109 @@ Future<void> until(
   fail('Timed out at $stage');
 }
 
+Future<void> collectAudioStallEvidence(
+  WidgetTester tester,
+  AudioPlayerService player,
+) async {
+  const channel = MethodChannel('com.absorb.audio_engine');
+  const timeout = Duration(seconds: 5);
+  try {
+    final state = await channel
+        .invokeMapMethod<String, Object?>('engineState')
+        .timeout(timeout);
+    final buffered = await channel
+        .invokeMethod<num>('getBufferedPositionS')
+        .timeout(timeout);
+    debugPrint(
+      '[AudioStall] dartMs=${player.position.inMilliseconds} '
+      'nativeSeconds=${state?['globalPositionS']} nativeBuffered=$buffered '
+      'nativePlaying=${state?['isPlaying']} nativeLoaded=${state?['isLoaded']} '
+      'expectedItem=${state?['itemId'] == itemId}',
+    );
+  } catch (error) {
+    debugPrint(
+      '[AudioStall] Native snapshot unavailable (${error.runtimeType})',
+    );
+  }
+
+  final client = HttpClient()..userAgent = 'Absorb-CI-range-audit';
+  final uri = Uri.parse('$server/public/session/local-session/track/1');
+  Directory? temp;
+  var startedLocalCheck = false;
+  try {
+    final range = await client.getUrl(uri).timeout(timeout);
+    range.headers.set(HttpHeaders.rangeHeader, 'bytes=0-1');
+    final partial = await range.close().timeout(timeout);
+    final length = await partial
+        .fold(0, (count, bytes) => count + bytes.length)
+        .timeout(timeout);
+    debugPrint(
+      '[AudioStall] Fixture probe status=${partial.statusCode} bytes=$length '
+      'contentRange=${partial.headers.value(HttpHeaders.contentRangeHeader)}',
+    );
+
+    final request = await client.getUrl(uri).timeout(timeout);
+    final response = await request.close().timeout(timeout);
+    if (response.statusCode != HttpStatus.ok || response.contentLength <= 0) {
+      debugPrint(
+        '[AudioStall] Fixture download failed: status=${response.statusCode}',
+      );
+      return;
+    }
+    temp = await Directory.systemTemp.createTemp('absorb-fixture-audio-');
+    final file = File('${temp.path}/harbor.m4a');
+    await response.pipe(file.openWrite()).timeout(timeout);
+    final bytes = await file.length();
+    if (bytes != response.contentLength) {
+      debugPrint(
+        '[AudioStall] Fixture download was incomplete: bytes=$bytes expected=${response.contentLength}',
+      );
+      return;
+    }
+
+    // This is a diagnostic after the streaming assertion failed. It plays the
+    // same bytes without AVFoundation's HTTP transport and cannot pass the test.
+    startedLocalCheck = true;
+    await channel.invokeMethod<void>('pause').timeout(timeout);
+    final loaded = await channel
+        .invokeMapMethod<String, Object?>('load', {
+          'tracks': [
+            {'url': file.path, 'isLocal': true},
+          ],
+          'speed': 1.0,
+        })
+        .timeout(timeout);
+    await channel.invokeMethod<void>('play').timeout(timeout);
+    final watch = Stopwatch()..start();
+    num? position;
+    do {
+      await tester.pump(const Duration(milliseconds: 200));
+      position = await channel
+          .invokeMethod<num>('getPositionS')
+          .timeout(timeout);
+    } while ((position ?? 0) < 2 && watch.elapsed < timeout);
+    debugPrint(
+      '[AudioStall] Same-file local playback bytes=$bytes '
+      'duration=${loaded?['durationS']} nativeSeconds=$position',
+    );
+  } catch (error) {
+    debugPrint(
+      '[AudioStall] Fixture/local check unavailable (${error.runtimeType})',
+    );
+  } finally {
+    client.close(force: true);
+    try {
+      if (startedLocalCheck)
+        await channel.invokeMethod<void>('stop').timeout(timeout);
+      await temp?.delete(recursive: true);
+    } catch (error) {
+      debugPrint(
+        '[AudioStall] Temporary audio cleanup unavailable (${error.runtimeType})',
+      );
+    }
+  }
+}
+
 Future<void> tapText(WidgetTester tester, String label) async {
   final target = find.text(label);
   await until(tester, () => target.evaluate().isNotEmpty, label);
@@ -515,13 +618,18 @@ void main() {
           'native audio starts',
         );
         final start = player.position;
-        await until(
-          tester,
-          () =>
-              player.isPlaying &&
-              player.position >= start + const Duration(seconds: 3),
-          'native playback advances by three seconds',
-        );
+        try {
+          await until(
+            tester,
+            () =>
+                player.isPlaying &&
+                player.position >= start + const Duration(seconds: 3),
+            'native playback advances by three seconds',
+          );
+        } catch (_) {
+          await collectAudioStallEvidence(tester, player);
+          rethrow;
+        }
         debugPrint(
           '[NativeSmoke] Native playback advanced from $start to ${player.position}',
         );

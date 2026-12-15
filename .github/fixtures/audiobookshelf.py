@@ -3,6 +3,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 import base64
+import hashlib
 import json
 import os
 import re
@@ -68,12 +69,24 @@ class Server(BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k.replace("_", "-"), str(v))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
+        sent = 0
+        try:
+            if self.command != "HEAD":
+                sent = self.wfile.write(data)
+        finally:
+            if typ == "audio/mp4":
+                value = self.headers.get("Range", "")
+                if value and not re.fullmatch(r"bytes=[\d, -]{1,80}", value):
+                    value = "other"
+                client = "audit" if self.headers.get("User-Agent") == "Absorb-CI-range-audit" else "player"
+                print(f"AUDIO_HTTP client={client} method={self.command} range={value or 'none'} "
+                      f"status={status} advertised={len(data)} sent={sent} "
+                      f"content_range={headers.get('Content_Range', 'none')}", flush=True)
 
     def file_bytes(self, data, media_type):
         range_header = self.headers.get("range", "")
-        if not range_header:
+        # Range applies to GET. A HEAD probe still describes the entire file.
+        if not range_header or self.command != "GET":
             return self._bytes(data, media_type, Accept_Ranges="bytes")
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
         if match and (match[1] or match[2]):
@@ -178,5 +191,15 @@ if __name__ == "__main__":
             file.writeframes(one_second.tobytes() * 18)
     subprocess.run(["afconvert", "-f", "m4af", "-d", "aac",
                     str(ROOT / "tone.wav"), str(ROOT / "harbor.m4a")], check=True)
+    audio = (ROOT / "harbor.m4a").read_bytes()
+    print(f"AUDIO_ENCODING bytes={len(audio)} sha256={hashlib.sha256(audio).hexdigest()}", flush=True)
+    try:
+        info = subprocess.run(["afinfo", str(ROOT / "harbor.m4a")], check=True,
+                              text=True, capture_output=True, timeout=5)
+        for line in info.stdout.splitlines():
+            if line.strip().lower().startswith(("data format:", "estimated duration:", "bit rate:")):
+                print(f"AUDIO_ENCODING {line.strip()}", flush=True)
+    except (OSError, subprocess.SubprocessError):
+        print("AUDIO_ENCODING afinfo unavailable", flush=True)
     make_narrated_epub()
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("ABSORB_SMOKE_PORT", "8765"))), Server).serve_forever()

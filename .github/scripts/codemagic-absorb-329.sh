@@ -182,9 +182,12 @@ run_reader_test() {
   fi
   xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$bundle" || true
   xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl list >/dev/null
-  flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
+  if ! flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
     --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define="ABSORB_SMOKE_DUO=$test_duo" \
-    | tee "$artifacts/reader-test.log"
+    | tee "$artifacts/reader-test.log"; then
+    grep -E '^AUDIO_(HTTP|ENCODING) ' "$artifacts/fixture.log" || true
+    return 1
+  fi
   grep -F 'Copied size capture for {transcript-sentence, transcript-word}' "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {embedded-narration}' "$artifacts/reader-test.log"
   if [[ "$test_duo" == true ]]; then
