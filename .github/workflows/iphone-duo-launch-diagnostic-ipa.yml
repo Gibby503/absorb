@@ -13,9 +13,9 @@ concurrency:
 
 jobs:
   device:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-330-github-dart-device'
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-330-github-dart-device-sequoia'
     name: Build and verify the Classic Read Along iPhone candidate
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

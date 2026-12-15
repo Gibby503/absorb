@@ -166,7 +166,7 @@ def main():
         f"Source commit: {SOURCE}\nNative baseline: {BASELINE} (build 328)\n"
         f"Bundle: {BUNDLE}\nVersion: 1.15.1 (330)\nPlatform: iPhoneOS arm64\n"
         "SDK: iphoneos27.1 (native bundle, preserved byte for byte)\n"
-        "Flutter release build: pinned Flutter 3.47.0, Xcode 26.6 environment, iPhoneOS 26.5 SDK input\n"
+        "Flutter release build: pinned Flutter 3.47.0, Xcode 26.3 environment, iPhoneOS 26.2 SDK input\n"
         "Minimum iOS: 15.0\n"
         f"Icon SHA-256: {ICON_SHA}\n"
         f"CI commit: {os.environ.get('GITHUB_SHA', 'local')}\n"

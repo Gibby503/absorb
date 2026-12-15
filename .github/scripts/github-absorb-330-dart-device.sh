@@ -2,7 +2,7 @@
 set -euo pipefail
 
 [[ "${GITHUB_REPOSITORY:-}" == Gibby503/absorb &&
-   "${GITHUB_REF:-}" == refs/heads/iphone-duo-330-github-dart-device &&
+   "${GITHUB_REF:-}" == refs/heads/iphone-duo-330-github-dart-device-sequoia &&
    "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]
 root="$(git rev-parse --show-toplevel)"
 source_sha=937e3880b9c8cd9cc32ca900d20349a5422f4813
@@ -10,11 +10,11 @@ source_tree=b7cc6f7d7f3d0f967292f57b650f95669dcd1406
 baseline_sha=c0792736a0850449c69eec5c3a30e669b6648d7e
 flutter_sha=4cf24164269a5ebf0c16a028a00727d0e77bbb05
 engine_sha=5f77625673248ee5846fbcaf5d3e1a3878386fd7
-export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
 [[ "$(uname -m)" == arm64 && -d "$DEVELOPER_DIR" ]]
 xcodebuild -version
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-[[ "$(xcrun --sdk iphoneos --show-sdk-version)" == 26.5 ]]
+[[ "$(xcrun --sdk iphoneos --show-sdk-version)" == 26.2 ]]
 
 git fetch --quiet --no-tags --depth=1 https://github.com/Gibby503/absorb.git "$source_sha" "$baseline_sha"
 test "$(git rev-parse "$source_sha^{tree}")" = "$source_tree"
