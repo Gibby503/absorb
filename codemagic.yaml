@@ -92,3 +92,24 @@ workflows:
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-iPhone17-Tested.ipa
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-iPhone17-Tested.ipa.sha256
       - artifacts/build-info.txt
+
+  absorb-duo-329-native-audio-clock:
+    name: Absorb Duo 329 - native simulator audio control
+    instance_type: mac_mini_m2
+    max_build_duration: 12
+    environment:
+      xcode: '27.1'
+      vars:
+        ABSORB_329_PROFILE: standard
+    scripts:
+      - name: Boot the same iPhone 17 and iOS 27.0 test runtime
+        script: bash .github/scripts/codemagic-absorb-329.sh preflight
+      - name: Measure the local AAC audio clock outside Flutter
+        script: |
+          export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
+          python3 .github/scripts/codemagic-audio-clock.py
+    artifacts:
+      - artifacts/preflight.txt
+      - artifacts/sim-boot-*.log
+      - artifacts/audio-clock/*.json
+      - artifacts/audio-clock/fixture.log
