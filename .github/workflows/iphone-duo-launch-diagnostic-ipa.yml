@@ -1,49 +1,80 @@
-name: Absorb Duo 330 - Classic Read Along device candidate
+name: Absorb Duo 330 - split Flutter compile and iPhone packaging
 
 on:
   workflow_dispatch:
+    inputs:
+      mac-runner:
+        description: Included Mac runner for the arm64 iPhone AOT link
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+        default: macos-26-intel
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: absorb-duo-330-dart-device-${{ github.ref }}
+  group: absorb-duo-330-split-device-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  device:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-330-github-dart-device'
-    name: Build and verify the Classic Read Along iPhone candidate
-    runs-on: macos-26
-    timeout-minutes: 32
+  kernel:
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-330-github-split-kernel'
+    name: Build the exact iOS Dart release kernel on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      kernel-artifact: ${{ steps.kernel.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - name: Download the previously verified unsigned iOS 27.1 native bundle
+      - run: bash .github/scripts/github-absorb-330-kernel.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: kernel
+        with:
+          name: Absorb-Duo-330-iOS-Dart-kernel
+          path: ${{ runner.temp }}/absorb-330-kernel/
+          if-no-files-found: error
+          retention-days: 3
+  device:
+    name: Link the verified release kernel and package the unsigned iPhone IPA
+    needs: kernel
+    runs-on: ${{ inputs.mac-runner }}
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Fetch the same-run kernel and the verified build 329 IPA
         env:
           GH_TOKEN: ${{ github.token }}
+          KERNEL_ID: ${{ needs.kernel.outputs.kernel-artifact }}
         run: |
-          if ! gh api repos/Gibby503/absorb/actions/artifacts/16753041166/zip > "$RUNNER_TEMP/absorb-328-device.zip" 2>/dev/null; then
-            echo 'Could not download the pinned build 328 artifact.'
+          [[ "$KERNEL_ID" =~ ^[0-9]+$ ]]
+          if ! gh api "repos/Gibby503/absorb/actions/artifacts/$KERNEL_ID/zip" > "$RUNNER_TEMP/absorb-330-kernel.zip" 2>/dev/null; then
+            echo 'Could not materialize the same-run release kernel.'
             exit 1
           fi
-          echo "6979e6bed7092065e3de10cfa6f9feaede3dc32e47a3ca963ece981523db00ab  $RUNNER_TEMP/absorb-328-device.zip" | shasum -a 256 -c
-      - name: Compile the exact 330 Flutter release for an arm64 device
-        run: bash .github/scripts/github-absorb-330-dart-device.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+          if ! gh api repos/Gibby503/absorb/actions/artifacts/16877840751/zip > "$RUNNER_TEMP/absorb-329-device.zip" 2>/dev/null; then
+            echo 'Could not materialize the pinned build 329 IPA.'
+            exit 1
+          fi
+      - name: Link arm64 iPhone AOT using the pinned Flutter tool
+        run: bash .github/scripts/github-absorb-330-link.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Absorb-Duo-330-dart-aot-intermediate
           path: ${{ runner.temp }}/absorb-330-flutter-release.tar.gz
           if-no-files-found: error
-          compression-level: 0
           retention-days: 3
-      - name: Package, check native byte identity and verify the unsigned IPA
+      - name: Verify unsigned IPA and preserved parts
         run: |
           python3 .github/scripts/package-absorb-330-dart-device.py \
-            "$RUNNER_TEMP/absorb-328-device.zip" "$RUNNER_TEMP/absorb-330-flutter/App.framework" artifacts
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+            "$RUNNER_TEMP/absorb-329-device.zip" "$RUNNER_TEMP/absorb-330-flutter/App.framework" artifacts
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Absorb-Duo-330-Read-Along-Classic-unsigned-arm64
           path: artifacts/

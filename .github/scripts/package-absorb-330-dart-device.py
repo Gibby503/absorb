@@ -13,12 +13,12 @@ import struct
 import sys
 import zipfile
 
-BASELINE = "c0792736a0850449c69eec5c3a30e669b6648d7e"
+BASELINE = "ff35807f11cf0f1fd25ff4205946683a6c3fc2e0"
 SOURCE = "937e3880b9c8cd9cc32ca900d20349a5422f4813"
-ZIP_SHA = "6979e6bed7092065e3de10cfa6f9feaede3dc32e47a3ca963ece981523db00ab"
-IPA_SHA = "2bf875b64446b96484baeb9e6e7fdeccb42a102b3e155062c97bfb5ce9aaf523"
+ZIP_SHA = "2501a7e5797c5751c936f2662815c5289225782d32501daa91abe493ac5b1aa1"
+IPA_SHA = "0a5d4d2e79208622d1a559fed2cffbe59a5bdd514f8e80d7cf74132ee11166dc"
 ICON_SHA = "80cf25b62ffa035c771ac4fa2c8a25ec4d6a8ea1bde0445e678e9ff207207ad3"
-BASELINE_IPA = "Absorb-Duo-Read-Along-Test-1.15.1-328.ipa"
+BASELINE_IPA = "Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa"
 IPA = "Absorb-Duo-Read-Along-Classic-1.15.1-330.ipa"
 APP = "Payload/Runner.app/"
 FRAMEWORK = APP + "Frameworks/App.framework/"
@@ -149,12 +149,28 @@ def create_ipa(baseline, replacements, output):
             assert target.read(name) == (baseline.read(name) if data is None else data), name
 
 
+def copy_framework(artifact, framework):
+    with verify_baseline(artifact) as baseline:
+        verify_bundle(baseline, "329")
+        prefix = FRAMEWORK
+        for name in baseline.namelist():
+            if name.startswith(prefix) and not name.endswith("/") and name != prefix + "App":
+                relative = Path(name[len(prefix):])
+                assert ".." not in relative.parts and not relative.is_absolute()
+                file = framework / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(baseline.read(name))
+
+
 def main():
+    if sys.argv[1] == "--copy-framework":
+        copy_framework(Path(sys.argv[2]), Path(sys.argv[3]))
+        return
     artifact, framework, output_dir = map(Path, sys.argv[1:])
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / IPA
     with verify_baseline(artifact) as baseline:
-        info = verify_bundle(baseline, "328")
+        info = verify_bundle(baseline, "329")
         replacements = dart_replacements(baseline, framework)
         info["CFBundleVersion"] = "330"
         replacements[APP + "Info.plist"] = plistlib.dumps(info, fmt=plistlib.FMT_BINARY)
@@ -163,10 +179,10 @@ def main():
     checksum = sha256(output.read_bytes())
     (output_dir / (IPA + ".sha256")).write_text(f"{checksum}  {IPA}\n")
     receipt = (
-        f"Source commit: {SOURCE}\nNative baseline: {BASELINE} (build 328)\n"
+        f"Source commit: {SOURCE}\nNative baseline: {BASELINE} (build 329)\n"
         f"Bundle: {BUNDLE}\nVersion: 1.15.1 (330)\nPlatform: iPhoneOS arm64\n"
         "SDK: iphoneos27.1 (native bundle, preserved byte for byte)\n"
-        "Flutter release build: pinned Flutter 3.47.0, Xcode 26.6 environment, iPhoneOS 26.5 SDK input\n"
+        "Flutter release build: pinned Flutter 3.47.0 iOS kernel on Linux and Mac arm64 AOT target with Xcode 26.6 tools\n"
         "Minimum iOS: 15.0\n"
         f"Icon SHA-256: {ICON_SHA}\n"
         f"CI commit: {os.environ.get('GITHUB_SHA', 'local')}\n"
