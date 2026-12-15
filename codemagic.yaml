@@ -113,3 +113,23 @@ workflows:
       - artifacts/sim-boot-*.log
       - artifacts/audio-clock/*.json
       - artifacts/audio-clock/fixture.log
+
+  absorb-duo-329-device-diagnostic:
+    name: Absorb Duo 329 - unsigned device diagnostic (simulator validation incomplete)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: '27.1'
+      vars:
+        ABSORB_329_COMPILE_ONLY: '1'
+    scripts:
+      - name: Compile pinned unsigned iPhoneOS app and retain an intermediate archive
+        script: bash .github/scripts/codemagic-absorb-329-device-diagnostic.sh compile
+      - name: Verify bundle, legacy trace cleanup, device architecture and IPA checksum
+        script: bash .github/scripts/codemagic-absorb-329-device-diagnostic.sh package
+    artifacts:
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa.sha256
+      - artifacts/build-info.txt
+      - artifacts/Absorb-Duo-329-compiled-Runner.app.tar.gz
+      - artifacts/Absorb-Duo-329-compiled-Runner.app.tar.gz.sha256
