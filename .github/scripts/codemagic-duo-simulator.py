@@ -1,6 +1,7 @@
 """Verify an iOS 27.1 iPhone Duo session before using its hinge."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -109,9 +110,14 @@ def create_device(runtime):
     return device
 
 
-def provision(artifacts, device_file):
+def provision(artifacts, device_file, *, fresh_first=False):
     inventory = json.loads(checked(simctl('list', '-j')))
     runtime, existing = select_device(inventory)
+    if fresh_first:
+        # On the hosted image, commands timed out after booting the
+        # preinstalled Duo. Create our device before booting any simulator.
+        print(f'Creating a fresh iPhone Duo on {runtime} before boot.', flush=True)
+        existing = None
     for attempt in (1, 2):
         device = existing if attempt == 1 and existing else create_device(runtime)
         print(f'Boot attempt {attempt}/2: iPhone Duo {device} ({runtime})', flush=True)
@@ -138,6 +144,7 @@ def provision(artifacts, device_file):
 
 if __name__ == '__main__':
     try:
-        provision(Path(sys.argv[1]), Path(sys.argv[2]))
+        provision(Path(sys.argv[1]), Path(sys.argv[2]),
+                  fresh_first=os.environ.get('GITHUB_ACTIONS') == 'true')
     except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as error:
         sys.exit(str(error))
