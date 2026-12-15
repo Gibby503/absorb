@@ -51,3 +51,44 @@ workflows:
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
       - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa.sha256
       - artifacts/build-info.txt
+
+  absorb-duo-329-standard-native-270:
+    name: Absorb Duo 329 - standard iPhone 17 native tests
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: '27.1'
+      vars:
+        ABSORB_329_PROFILE: standard
+    scripts:
+      - name: Prepare pinned source for the iPhone 17
+        script: bash .github/scripts/codemagic-absorb-329.sh prepare
+      - name: Test Copy, privacy, native audio and EPUB resume on iOS 27.0
+        script: bash .github/scripts/codemagic-absorb-329.sh test
+    artifacts:
+      - artifacts/preflight.txt
+      - artifacts/sim-boot-*.log
+      - artifacts/reader-test.log
+      - artifacts/fixture.log
+      - artifacts/native-test-pass.txt
+
+  absorb-duo-329-standard-package:
+    name: Absorb Duo 329 - unsigned IPA after iPhone 17 validation
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      native_test_pass:
+        description: Verify a green standard iPhone native build at this commit, then paste its native-test-pass.txt.
+        type: string
+    environment:
+      xcode: '27.1'
+      vars:
+        ABSORB_329_PROFILE: standard
+        ABSORB_NATIVE_TEST_PASS: ${{ inputs.native_test_pass }}
+    scripts:
+      - name: Verify standard iPhone receipt and package arm64 without a simulator
+        script: bash .github/scripts/codemagic-absorb-329.sh package
+    artifacts:
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-iPhone17-Tested.ipa
+      - artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-iPhone17-Tested.ipa.sha256
+      - artifacts/build-info.txt

@@ -6,6 +6,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   echo 'Run this workflow manually on iphone-duo-read-along-codemagic.' >&2
   exit 1
 }
+profile="${ABSORB_329_PROFILE:-duo}"
+case "$profile" in
+  duo) test_duo=true ;;
+  standard) test_duo=false ;;
+  *) echo 'Select the Duo or standard iPhone test workflow.' >&2; exit 2 ;;
+esac
 
 source_sha=ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
 source_tree=a88d6b3e041205253a774847a3d7b9505544120c
@@ -56,6 +62,11 @@ verify_device_sdk() {
 preflight() {
   verify_device_sdk
   test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+  if [[ "$profile" == standard ]]; then
+    echo 'Native scope: standard iPhone 17, iOS 27.0. Duo displays and hinge excluded.'
+    python3 "$root/.github/scripts/codemagic-standard-simulator.py" "$artifacts" "$work/device"
+    return
+  fi
   git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
   git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
   test "$(git -C "$work/hinge" rev-parse HEAD)" = "$hinge_sha"
@@ -148,7 +159,9 @@ PY
 run_reader_test() {
   local attempt
   cd "$work/simulator"
-  export ABSORB_HINGE_SCRIPT="$hinge"
+  if [[ "$test_duo" == true ]]; then
+    export ABSORB_HINGE_SCRIPT="$hinge"
+  fi
   MEDIA_SIMULATOR="$(cat "$work/device")"
   export MEDIA_SIMULATOR
   python3 -u "$root/.github/fixtures/audiobookshelf.py" > "$artifacts/fixture.log" 2>&1 &
@@ -170,12 +183,18 @@ run_reader_test() {
   xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$bundle" || true
   xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl list >/dev/null
   flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define=ABSORB_SMOKE_DUO=true \
+    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define="ABSORB_SMOKE_DUO=$test_duo" \
     | tee "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {transcript-sentence, transcript-word}' "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {embedded-narration}' "$artifacts/reader-test.log"
-  grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
-  grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
+  if [[ "$test_duo" == true ]]; then
+    grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
+    grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
+  else
+    grep -F 'Native playback survived ten more seconds' "$artifacts/reader-test.log"
+    grep -F 'Native EPUB reopened at ' "$artifacts/reader-test.log"
+    grep -F 'Standard iPhone coverage: no Duo, no hinge or both-display validation' "$artifacts/reader-test.log"
+  fi
   write_native_receipt
 }
 
@@ -186,7 +205,7 @@ valid_build_id() {
 native_receipt_prefix() {
   local ci_sha
   ci_sha="$(git -C "$root" rev-parse HEAD)"
-  printf 'absorb329-duo-copy:%s:%s:' "$source_sha" "$ci_sha"
+  printf 'absorb329-%s-copy:%s:%s:' "$profile" "$source_sha" "$ci_sha"
 }
 
 write_native_receipt() {
@@ -257,6 +276,9 @@ PY
   done
 
   local ipa=Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
+  if [[ "$profile" == standard ]]; then
+    ipa=Absorb-Duo-Read-Along-Capture-1.15.1-329-iPhone17-Tested.ipa
+  fi
   local stage="$work/package"
   mkdir -p "$stage/Payload"
   ditto "$app" "$stage/Payload/Runner.app"
@@ -267,7 +289,12 @@ PY
   {
     printf 'Source commit: %s\nSource tree: %s\nBundle: %s\n' "$source_sha" "$source_tree" "$bundle"
     printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.1\nMinimum iOS: 15.0\n'
-    printf 'Operator-provided Duo native test build ID: %s\nPhysical Duo not tested during CI.\n' "$native_run"
+    if [[ "$profile" == standard ]]; then
+      printf 'Reviewed Codemagic iPhone 17 / iOS 27.0 native build ID: %s\n' "$native_run"
+      printf 'Duo display, fold, and physical-device tests were outside this run.\n'
+    else
+      printf 'Operator-provided Duo native test build ID: %s\nPhysical Duo not tested during CI.\n' "$native_run"
+    fi
     printf 'Icon SHA-256: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
     printf 'Bytes: %s\n' "$(stat -f %z "$stage/$ipa")"
     xcodebuild -version
