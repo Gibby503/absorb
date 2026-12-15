@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replace only the Flutter diagnostic bundle in the pinned native device IPA."""
+"""Replace only the Flutter reader bundle in the pinned native device IPA."""
 
 from copy import copy
 import gzip
@@ -14,12 +14,12 @@ import sys
 import zipfile
 
 BASELINE = "c0792736a0850449c69eec5c3a30e669b6648d7e"
-SOURCE = "ff35807f11cf0f1fd25ff4205946683a6c3fc2e0"
+SOURCE = "937e3880b9c8cd9cc32ca900d20349a5422f4813"
 ZIP_SHA = "6979e6bed7092065e3de10cfa6f9feaede3dc32e47a3ca963ece981523db00ab"
 IPA_SHA = "2bf875b64446b96484baeb9e6e7fdeccb42a102b3e155062c97bfb5ce9aaf523"
 ICON_SHA = "80cf25b62ffa035c771ac4fa2c8a25ec4d6a8ea1bde0445e678e9ff207207ad3"
 BASELINE_IPA = "Absorb-Duo-Read-Along-Test-1.15.1-328.ipa"
-IPA = "Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa"
+IPA = "Absorb-Duo-Read-Along-Classic-1.15.1-330.ipa"
 APP = "Payload/Runner.app/"
 FRAMEWORK = APP + "Frameworks/App.framework/"
 ASSETS = FRAMEWORK + "flutter_assets/"
@@ -99,8 +99,9 @@ def dart_replacements(baseline, framework):
     assert sha256(original) != sha256(updated)
     for label in ("Start Read Along size capture", "Copy Read Along size capture"):
         assert label.encode() in updated or label.encode("utf-16-le") in updated, label
-    for marker in (b"com.absorb.reader-hinge", b"ereader_show_cover_when_folded"):
-        assert marker in updated, marker
+    for marker in ("classic-range", "absorb-ra-spoken", "com.absorb.reader-hinge",
+                   "ereader_show_cover_when_folded"):
+        assert marker.encode() in updated or marker.encode("utf-16-le") in updated, marker
     for marker in (b"DuoLaunchTrace", b"duo-launch-trace", b"ABSORB_DUO_LAUNCH_TRACE"):
         assert marker not in updated, marker
 
@@ -142,7 +143,7 @@ def create_ipa(baseline, replacements, output):
     with zipfile.ZipFile(output) as target:
         assert target.testzip() is None
         assert set(target.namelist()) == set(baseline.namelist()) - dropped
-        verify_bundle(target, "329")
+        verify_bundle(target, "330")
         for name in target.namelist():
             data = replacements.get(name)
             assert target.read(name) == (baseline.read(name) if data is None else data), name
@@ -155,7 +156,7 @@ def main():
     with verify_baseline(artifact) as baseline:
         info = verify_bundle(baseline, "328")
         replacements = dart_replacements(baseline, framework)
-        info["CFBundleVersion"] = "329"
+        info["CFBundleVersion"] = "330"
         replacements[APP + "Info.plist"] = plistlib.dumps(info, fmt=plistlib.FMT_BINARY)
         create_ipa(baseline, replacements, output)
 
@@ -163,14 +164,14 @@ def main():
     (output_dir / (IPA + ".sha256")).write_text(f"{checksum}  {IPA}\n")
     receipt = (
         f"Source commit: {SOURCE}\nNative baseline: {BASELINE} (build 328)\n"
-        f"Bundle: {BUNDLE}\nVersion: 1.15.1 (329)\nPlatform: iPhoneOS arm64\n"
+        f"Bundle: {BUNDLE}\nVersion: 1.15.1 (330)\nPlatform: iPhoneOS arm64\n"
         "SDK: iphoneos27.1 (native bundle, preserved byte for byte)\n"
         "Flutter release build: pinned Flutter 3.47.0, Xcode 26.6 environment, iPhoneOS 26.5 SDK input\n"
         "Minimum iOS: 15.0\n"
         f"Icon SHA-256: {ICON_SHA}\n"
         f"CI commit: {os.environ.get('GITHUB_SHA', 'local')}\n"
         f"GitHub package run: {os.environ.get('GITHUB_RUN_ID', 'local')}\n"
-        "Coverage: compile and IPA verification only. No simulator pass or device validation for 329.\n"
+        "Coverage: compile and IPA verification only. No simulator pass or device validation for 330.\n"
         f"Bytes: {output.stat().st_size}\nIPA SHA-256: {checksum}\n"
     )
     (output_dir / "build-info.txt").write_text(receipt)
