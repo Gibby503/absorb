@@ -85,6 +85,7 @@ package_device_diagnostic() {
   plutil -lint "$plist"
   python3 - "$app" "$bundle" <<'PY'
 import plistlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -114,8 +115,17 @@ for label in ('Start Read Along size capture', 'Copy Read Along size capture'):
     assert label.encode() in dart or label.encode('utf-16-le') in dart, label
 assert b'com.absorb.reader-hinge' in runner and b'com.absorb.reader-hinge' in dart
 assert b'ereader_show_cover_when_folded' in dart
-for marker in (b'DuoLaunchTrace', b'duo-launch-trace', b'AbsorbDuoBootTraceLatest', b'ABSORB_DUO_LAUNCH_TRACE'):
+for marker in (b'DuoLaunchTrace', b'duo-launch-trace', b'ABSORB_DUO_LAUNCH_TRACE'):
     assert marker not in runner and marker not in dart, marker
+# The trace-free release clears one old preference on upgrade. Allow its
+# string in the native executable only when the sole source use is deletion.
+key = 'AbsorbDuoBootTraceLatest'
+references = subprocess.check_output(['git', 'grep', '-nF', key, '--', 'ios', 'lib'], text=True).splitlines()
+assert len(references) == 1, references
+path, _, statement = references[0].split(':', 2)
+assert path == 'ios/Runner/AppDelegate.swift'
+assert statement.strip() == f'UserDefaults.standard.removeObject(forKey: "{key}")'
+assert key.encode() not in dart
 PY
   local runner widget code
   runner=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")
