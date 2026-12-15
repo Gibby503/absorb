@@ -1,44 +1,33 @@
-name: Absorb Duo 329 - unsigned IPA verified on standard iPhone
+name: Absorb Duo 329 - unsigned device diagnostic (simulator validation incomplete)
 
 on:
   workflow_dispatch:
-    inputs:
-      native_run_id:
-        description: Successful standard iPhone native test run ID on this exact branch commit
-        required: true
-        type: string
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: absorb-duo-329-standard-device-${{ inputs.native_run_id }}
+  group: absorb-duo-329-device-diagnostic-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   device:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-standard'
-    name: Verify and package unsigned device arm64
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-device-diagnostic'
+    name: Package the opt-in device diagnostic for SideStore
     runs-on: xcode-27
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Verify the successful standard iPhone native Copy and privacy receipt
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ABSORB_NATIVE_RUN_ID: ${{ inputs.native_run_id }}
-        run: bash .github/scripts/codemagic-absorb-329.sh verify-native
-      - name: Build and verify the unsigned IPA without a simulator
-        run: bash .github/scripts/codemagic-absorb-329.sh package
+      - name: Build and verify the simulator-unvalidated unsigned IPA
+        run: bash .github/scripts/github-absorb-329-device-diagnostic.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Absorb-Duo-Capture-329-unsigned-arm64-standard-iPhone-tested
+          name: Absorb-Duo-329-device-diagnostic-unsigned-arm64
           path: |
-            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa
-            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329.ipa.sha256
+            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa
+            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa.sha256
             artifacts/build-info.txt
           if-no-files-found: error
           compression-level: 0
