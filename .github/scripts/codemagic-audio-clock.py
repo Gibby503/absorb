@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import plistlib
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -16,10 +17,45 @@ ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / 'artifacts' / 'audio-clock'
 BUNDLE_ID = 'com.gibby503.absorbduo.audio-clock-control'
 EXECUTABLE = 'AudioClockControl'
+GITHUB_BRANCH = 'iphone-duo-329-github-audio-clock'
 
 
 def run(*args, timeout=25):
     return subprocess.check_output(args, timeout=timeout, text=True).strip()
+
+
+def timed_simctl(stage, *args, timeout):
+    print(f'{stage} started (limit {timeout}s).', flush=True)
+    transcript = ARTIFACTS / f'{stage}.log'
+    started = time.monotonic()
+    with transcript.open('w') as log:
+        try:
+            completed = subprocess.run(('xcrun', 'simctl', *args), stdout=log,
+                                       stderr=subprocess.STDOUT, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f'{stage} timed out after {timeout}s. See {transcript.name}.') from None
+    print(f'{stage} returned {completed.returncode} in {time.monotonic() - started:.1f}s.', flush=True)
+    return transcript.read_text(), completed.returncode
+
+
+def boot_github_device():
+    runtime_id = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
+    device_type = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+    inventory = json.loads(run('xcrun', 'simctl', 'list', '-j', timeout=25))
+    runtime = next((r for r in inventory['runtimes'] if r['identifier'] == runtime_id and r['isAvailable']), None)
+    device = next((d for d in inventory['devices'].get(runtime_id, [])
+                   if d['isAvailable'] and d['deviceTypeIdentifier'] == device_type), None)
+    if runtime is None or device is None:
+        raise RuntimeError('This runner lacks the preinstalled iOS 27.2 iPhone 17.')
+    selection = {'runtime': runtime, 'device': device}
+    (ARTIFACTS / 'simulator.json').write_text(json.dumps(selection, indent=2) + '\n')
+    print(f'Selected {device["name"]}, iOS {runtime["version"]} ({runtime.get("buildversion")}), {device["udid"]}.', flush=True)
+    boot_result = runpy.run_path(str(ROOT / '.github/scripts/codemagic-standard-simulator.py'))['boot_result']
+    output, code = timed_simctl('boot', 'bootstatus', device['udid'], '-b', timeout=210)
+    print(output, end='', flush=True)
+    state = boot_result(output, code)
+    print(f'Boot reported {state}; testing readiness by installing the control app.', flush=True)
+    return device['udid']
 
 
 def download_fixture(destination):
@@ -77,12 +113,15 @@ def build_control(app):
     return download_fixture(app / 'harbor.m4a')
 
 
-def measure(device, container, mode):
+def measure(device, container, mode, expected_runtime):
     name = f'audio-clock-{mode}.json'
     result = container / 'Library' / 'Caches' / name
     if result.exists():
         raise RuntimeError(f'The simulator contains stale {mode} evidence.')
-    run('xcrun', 'simctl', 'launch', '--terminate-running-process', device, BUNDLE_ID, f'--{mode}-control')
+    _, code = timed_simctl(f'launch-{mode}', 'launch', '--terminate-running-process', device, BUNDLE_ID,
+                          f'--{mode}-control', timeout=25)
+    if code != 0:
+        raise RuntimeError(f'The {mode} launch failed; see launch-{mode}.log.')
     try:
         deadline = time.monotonic() + 32
         while not result.is_file():
@@ -92,7 +131,7 @@ def measure(device, container, mode):
         evidence = result.read_bytes()
         (ARTIFACTS / name).write_bytes(evidence)
         report = json.loads(evidence)
-        if report['mode'] != mode or report['iOS'].split('.')[:2] != ['27', '0']:
+        if report['mode'] != mode or report['iOS'].split('.')[:2] != expected_runtime.split('.'):
             raise RuntimeError(f'The {mode} control ran on an unexpected profile or runtime.')
         return report
     finally:
@@ -103,19 +142,28 @@ def measure(device, container, mode):
 
 
 def main():
-    if os.environ.get('CM_BRANCH') != 'iphone-duo-read-along-codemagic' or os.environ.get('CM_TRIGGER_SOURCE') != 'api':
+    github = os.environ.get('GITHUB_ACTIONS') == 'true'
+    if github:
+        if (os.environ.get('GITHUB_REPOSITORY') != 'Gibby503/absorb' or
+                os.environ.get('GITHUB_REF') != f'refs/heads/{GITHUB_BRANCH}' or
+                os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'):
+            raise RuntimeError('Use the manual GitHub audio control on the designated CI branch.')
+    elif os.environ.get('CM_BRANCH') != 'iphone-duo-read-along-codemagic' or os.environ.get('CM_TRIGGER_SOURCE') != 'api':
         raise RuntimeError('Use the manual Codemagic audio control on the designated CI branch.')
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    device = (ROOT / '.absorb-codemagic-329' / 'device').read_text().strip()
     with tempfile.TemporaryDirectory(prefix='absorb-audio-clock-') as temporary:
         app = Path(temporary) / f'{EXECUTABLE}.app'
         fixture = build_control(app)
-        run('xcrun', 'simctl', 'install', device, str(app))
+        (ARTIFACTS / 'fixture.json').write_text(json.dumps(fixture, indent=2) + '\n')
+        device = boot_github_device() if github else (ROOT / '.absorb-codemagic-329' / 'device').read_text().strip()
+        _, code = timed_simctl('install', 'install', device, str(app), timeout=60)
+        if code != 0:
+            raise RuntimeError('The simulator install failed; see install.log.')
         container = Path(run('xcrun', 'simctl', 'get_app_container', device, BUNDLE_ID, 'data'))
         measurements = {}
         for mode in ('reference', 'queue'):
             try:
-                measurements[mode] = measure(device, container, mode)
+                measurements[mode] = measure(device, container, mode, '27.2' if github else '27.0')
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
                 measurements[mode] = {'outcome': 'control-error', 'error': str(error)}
         summary = {'fixture': fixture, 'controls': measurements}
