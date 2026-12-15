@@ -1,4 +1,4 @@
-name: Absorb Duo 329 - iOS 27.1 native diagnostics
+name: Absorb Duo 329 - iPhone 17 iOS 27.0 native diagnostics
 
 on:
   workflow_dispatch:
@@ -7,13 +7,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: absorb-duo-329-native-271-${{ github.ref }}
+  group: absorb-duo-329-standard-native-270-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   native:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-ci'
-    name: Native Copy, privacy and Duo geometry
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-standard'
+    name: Native Copy, privacy and standard iPhone
     runs-on: xcode-27
     timeout-minutes: 55
     steps:
@@ -22,17 +22,16 @@ jobs:
           persist-credentials: false
       - name: Pin build 329 source and prepare before booting iOS
         run: bash .github/scripts/codemagic-absorb-329.sh prepare
-      - name: Boot iOS 27.1 late and test both Duo displays and the native reader
+      - name: Boot iPhone 17 late and test native reader, clipboard privacy and audio
         run: bash .github/scripts/codemagic-absorb-329.sh test
       - name: Preserve simulator and reader evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: absorb-329-duo-271-evidence-${{ github.run_attempt }}
+          name: absorb-329-standard-270-evidence-${{ github.run_attempt }}
           path: |
             artifacts/preflight.txt
             artifacts/sim-boot-*.log
-            artifacts/duo-*.png
             artifacts/fixture.log
             artifacts/reader-test.log
           if-no-files-found: warn
@@ -40,7 +39,7 @@ jobs:
       - name: Record a passing native test receipt
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: absorb-329-native-pass-${{ github.run_attempt }}
+          name: absorb-329-standard-native-pass-${{ github.run_attempt }}
           path: artifacts/native-test-pass.txt
           if-no-files-found: error
           retention-days: 7

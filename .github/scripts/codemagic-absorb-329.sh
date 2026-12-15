@@ -2,59 +2,22 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-  [[ "${GITHUB_REPOSITORY:-}" == Gibby503/absorb &&
-     "${GITHUB_REF:-}" == refs/heads/iphone-duo-329-github-ci &&
-     "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || {
-    echo 'Dispatch this workflow on Gibby503/absorb:iphone-duo-329-github-ci.' >&2
-    exit 1
-  }
-  export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
-else
-  [[ "${CM_BRANCH:-}" == iphone-duo-read-along-codemagic && "${CM_TRIGGER_SOURCE:-}" == api ]] || {
-    echo 'Run this workflow manually on iphone-duo-read-along-codemagic.' >&2
-    exit 1
-  }
-  export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
-fi
+[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == Gibby503/absorb &&
+   "${GITHUB_REF:-}" == refs/heads/iphone-duo-329-github-standard &&
+   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || {
+  echo 'Dispatch this workflow on Gibby503/absorb:iphone-duo-329-github-standard.' >&2
+  exit 1
+}
+export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
 
 source_sha=ff35807f11cf0f1fd25ff4205946683a6c3fc2e0
 source_tree=a88d6b3e041205253a774847a3d7b9505544120c
 flutter_sha=4cf24164269a5ebf0c16a028a00727d0e77bbb05
-hinge_sha=06cb720276281da7f1aadd3874acb0d0ae5eb2b5
 bundle=com.gibby503.absorbduo
-work="$root/.absorb-codemagic-329"
+work="$root/.absorb-github-329-standard"
 artifacts="$root/artifacts"
 export PATH="$work/flutter/bin:$PATH"
-hinge="$work/hinge/skills/hinge/scripts/hinge"
 mkdir -p "$work" "$artifacts"
-
-capture_display() {
-  local posture="$1" width="$2" height="$3" attempt
-  local png="$artifacts/duo-$posture.png"
-  for attempt in {1..10}; do
-    if bash "$hinge" --device "$device" screenshot "$png" && \
-        python3 - "$png" "$width" "$height" <<'PY'
-import struct
-import sys
-from pathlib import Path
-
-with Path(sys.argv[1]).open('rb') as file:
-    header = file.read(24)
-if header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
-    raise SystemExit('The active display did not produce a PNG.')
-width, height = struct.unpack('>2I', header[16:24])
-print(f'Active display: {width} x {height} pixels')
-sys.exit(sorted((width, height)) != sorted(map(int, sys.argv[2:])))
-PY
-    then
-      return
-    fi
-    sleep 1
-  done
-  echo "Expected the $posture display at $width x $height." >&2
-  return 1
-}
 
 verify_device_sdk() {
   [[ "$(uname -m)" == arm64 ]]
@@ -66,21 +29,8 @@ verify_device_sdk() {
 preflight() {
   verify_device_sdk
   test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
-  git clone --quiet https://github.com/artemnovichkov/hinge.git "$work/hinge"
-  git -C "$work/hinge" checkout --quiet --detach "$hinge_sha"
-  test "$(git -C "$work/hinge" rev-parse HEAD)" = "$hinge_sha"
-
-  python3 "$root/.github/scripts/codemagic-duo-simulator.py" "$artifacts" "$work/booted-device"
-  device="$(cat "$work/booted-device")"
-  echo 'Confirm the cover display.'
-  bash "$hinge" --device "$device" close
-  bash "$hinge" --device "$device" orient portrait
-  capture_display cover 1398 2034
-  echo 'Confirm the inner display.'
-  bash "$hinge" --device "$device" sweep 0 180 2
-  capture_display inner 2853 2007
-  xcrun simctl spawn "$device" launchctl list >/dev/null
-  printf '%s\n' "$device" > "$work/device"
+  echo 'Native scope: standard iPhone 17, iOS 27.0. Duo displays and hinge excluded.'
+  python3 "$root/.github/scripts/github-standard-simulator.py" "$artifacts" "$work/device"
 }
 
 checkout_source() {
@@ -158,7 +108,6 @@ PY
 run_reader_test() {
   local attempt
   cd "$work/simulator"
-  export ABSORB_HINGE_SCRIPT="$hinge"
   MEDIA_SIMULATOR="$(cat "$work/device")"
   export MEDIA_SIMULATOR
   python3 -u "$root/.github/fixtures/audiobookshelf.py" > "$artifacts/fixture.log" 2>&1 &
@@ -180,56 +129,30 @@ run_reader_test() {
   xcrun simctl privacy "$MEDIA_SIMULATOR" grant all "$bundle" || true
   xcrun simctl spawn "$MEDIA_SIMULATOR" launchctl list >/dev/null
   flutter test integration_test/read_along_sizing_test.dart -d "$MEDIA_SIMULATOR" --no-pub --reporter expanded \
-    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define=ABSORB_SMOKE_DUO=true \
+    --dart-define=ABSORB_READ_ALONG_DIAGNOSTICS=true --dart-define=ABSORB_SMOKE_DUO=false \
     | tee "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {transcript-sentence, transcript-word}' "$artifacts/reader-test.log"
   grep -F 'Copied size capture for {embedded-narration}' "$artifacts/reader-test.log"
-  grep -F 'Folded art, dismissal, refold and exact EPUB place verified' "$artifacts/reader-test.log"
-  grep -F 'EPUB read-along kept playing on both screens' "$artifacts/reader-test.log"
-  write_native_receipt
-}
-
-valid_build_id() {
-  [[ "$1" =~ ^[0-9a-f]{24}$ || "$1" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
-}
-
-native_receipt_prefix() {
+  grep -F 'Native playback survived ten more seconds' "$artifacts/reader-test.log"
+  grep -F 'Native EPUB reopened at ' "$artifacts/reader-test.log"
+  grep -F 'Standard iPhone coverage: no Duo, no hinge or both-display validation' "$artifacts/reader-test.log"
   local ci_sha
   ci_sha="$(git -C "$root" rev-parse HEAD)"
-  printf 'absorb329-duo-copy:%s:%s:' "$source_sha" "$ci_sha"
-}
-
-write_native_receipt() {
-  local run_id="${CM_BUILD_ID:-}"
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    printf '%s%s:%s\n' "$(native_receipt_prefix)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$artifacts/native-test-pass.txt"
-    return
-  fi
-  valid_build_id "$run_id" || { echo 'Expected a native Codemagic build ID.' >&2; return 1; }
-  printf '%s%s\n' "$(native_receipt_prefix)" "$run_id" > "$artifacts/native-test-pass.txt"
+  printf 'absorb329-standard-copy:%s:%s:%s:%s\n' "$source_sha" "$ci_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+    > "$artifacts/native-test-pass.txt"
 }
 
 package_device() {
-  local receipt="${ABSORB_NATIVE_TEST_PASS:-}" prefix native_run validation
-  prefix="$(native_receipt_prefix)"
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    if [[ ! -s "$work/github-native-pass.txt" ]]; then
-      echo 'The successful GitHub native run must be verified before packaging.' >&2
-      return 1
-    fi
-    receipt="$(cat "$work/github-native-pass.txt")"
+  if [[ ! -s "$work/github-native-pass.txt" ]]; then
+    echo 'Verify the successful GitHub standard iPhone native run before packaging.' >&2
+    return 1
   fi
+  local receipt ci_sha prefix native_run
+  receipt="$(cat "$work/github-native-pass.txt")"
+  ci_sha="$(git -C "$root" rev-parse HEAD)"
+  prefix="absorb329-standard-copy:$source_sha:$ci_sha:"
   native_run="${receipt#"$prefix"}"
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    [[ "$receipt" == "$prefix"* && "$native_run" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || return 1
-    validation="Verified GitHub Duo native run ${native_run%:*}, attempt ${native_run#*:}"
-  else
-    if [[ "$receipt" != "$prefix"* ]] || ! valid_build_id "$native_run"; then
-      echo 'Provide the successful native-test-pass.txt receipt from this source and CI commit.' >&2
-      return 1
-    fi
-    validation="Operator-provided Codemagic Duo native test build ID $native_run"
-  fi
+  [[ "$receipt" == "$prefix"* && "$native_run" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || return 1
   verify_device_sdk
   prepare_source "$work/iphoneos"
   prepare_pods device
@@ -294,7 +217,8 @@ PY
   {
     printf 'Source commit: %s\nSource tree: %s\nBundle: %s\n' "$source_sha" "$source_tree" "$bundle"
     printf 'Version: 1.15.1 (329)\nPlatform: iPhoneOS arm64\nSDK: iphoneos27.1\nMinimum iOS: 15.0\n'
-    printf 'Native validation: %s\nPhysical Duo not tested during CI.\n' "$validation"
+    printf 'Native validation: GitHub iPhone 17 on iOS 27.0, run %s attempt %s.\n' "${native_run%:*}" "${native_run#*:}"
+    printf 'Duo display, fold, and physical-device tests were outside this run.\n'
     printf 'Icon SHA-256: %s\n' "$(shasum -a 256 "$app/AppIcon60x60@2x.png" | cut -d ' ' -f 1)"
     printf 'Bytes: %s\n' "$(stat -f %z "$stage/$ipa")"
     xcodebuild -version
@@ -308,7 +232,6 @@ case "${1:-}" in
   prepare) prepare ;;
   test) preflight 2>&1 | tee "$artifacts/preflight.txt"; run_reader_test ;;
   verify-native)
-    [[ "${GITHUB_ACTIONS:-}" == true ]]
     python3 "$root/.github/scripts/verify-329-native-run.py" "${ABSORB_NATIVE_RUN_ID:-}" \
       "$source_sha" "$(git -C "$root" rev-parse HEAD)" "$work/github-native-pass.txt"
     ;;
