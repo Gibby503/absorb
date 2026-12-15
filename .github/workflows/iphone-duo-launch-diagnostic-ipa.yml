@@ -1,34 +1,52 @@
-name: Absorb Duo 329 - unsigned device diagnostic (simulator validation incomplete)
+name: Absorb Duo 329 - rebuild diagnostic Flutter bundle (no simulator)
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: absorb-duo-329-device-diagnostic-${{ github.ref }}
+  group: absorb-duo-329-dart-device-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   device:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-device-diagnostic'
-    name: Package the opt-in device diagnostic for SideStore
-    runs-on: xcode-27
-    timeout-minutes: 35
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-dart-device'
+    name: Rebuild Flutter diagnostic and verify the iPhone IPA
+    runs-on: macos-26
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Build and verify the simulator-unvalidated unsigned IPA
-        run: bash .github/scripts/github-absorb-329-device-diagnostic.sh
+      - name: Download the previously verified unsigned iOS 27.1 native bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api repos/Gibby503/absorb/actions/artifacts/16753041166/zip > "$RUNNER_TEMP/absorb-328-device.zip" 2>/dev/null; then
+            echo 'Could not download the pinned build 328 artifact.'
+            exit 1
+          fi
+          echo "6979e6bed7092065e3de10cfa6f9feaede3dc32e47a3ca963ece981523db00ab  $RUNNER_TEMP/absorb-328-device.zip" | shasum -a 256 -c
+      - name: Compile the exact 329 Flutter release for an arm64 device
+        run: bash .github/scripts/github-absorb-329-dart-device.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Absorb-Duo-329-dart-aot-intermediate
+          path: ${{ runner.temp }}/absorb-329-flutter-release.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Package, check native byte identity and verify the unsigned IPA
+        run: |
+          python3 .github/scripts/package-absorb-329-dart-device.py \
+            "$RUNNER_TEMP/absorb-328-device.zip" "$RUNNER_TEMP/absorb-329-flutter/App.framework" artifacts
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Absorb-Duo-329-device-diagnostic-unsigned-arm64
-          path: |
-            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa
-            artifacts/Absorb-Duo-Read-Along-Capture-1.15.1-329-Device-Diagnostic.ipa.sha256
-            artifacts/build-info.txt
+          path: artifacts/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
