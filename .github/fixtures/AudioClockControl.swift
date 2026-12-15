@@ -9,12 +9,21 @@ final class AudioClockAppDelegate: UIResponder, UIApplicationDelegate {}
 final class AudioClockSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var started = false
+    private let resultLabel = UILabel()
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
+        resultLabel.accessibilityIdentifier = "audio-control-result"
+        resultLabel.text = "Measuring audio"
+        resultLabel.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(resultLabel)
+        NSLayoutConstraint.activate([
+            resultLabel.centerXAnchor.constraint(equalTo: controller.view.centerXAnchor),
+            resultLabel.centerYAnchor.constraint(equalTo: controller.view.centerYAnchor),
+        ])
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = controller
         self.window = window
@@ -26,7 +35,7 @@ final class AudioClockSceneDelegate: UIResponder, UIWindowSceneDelegate {
         started = true
         let mode = CommandLine.arguments.contains("--queue-control") ? "queue" : "reference"
         Task { @MainActor in
-            await runAudioClock(mode: mode)
+            resultLabel.text = await runAudioClock(mode: mode)
         }
     }
 }
@@ -43,7 +52,7 @@ private func seconds(_ time: CMTime) -> Double? {
 }
 
 @MainActor
-private func runAudioClock(mode: String) async {
+private func runAudioClock(mode: String) async -> String {
     let session = AVAudioSession.sharedInstance()
     var report: [String: Any] = ["mode": mode, "iOS": UIDevice.current.systemVersion]
     do {
@@ -125,7 +134,9 @@ private func runAudioClock(mode: String) async {
                                                  appropriateFor: nil, create: true)
         let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: caches.appendingPathComponent("audio-clock-\(mode).json"), options: .atomic)
+        return "\(mode): \(report["outcome"] ?? "setup-error")"
     } catch {
         NSLog("Audio-clock evidence could not be written: %@", error.localizedDescription)
+        return "\(mode): setup-error"
     }
 }

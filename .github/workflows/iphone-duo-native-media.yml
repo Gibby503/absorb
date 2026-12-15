@@ -1,4 +1,4 @@
-name: Absorb Duo 329 - standalone simulator audio control
+name: Absorb Duo 329 - alternate native XCTest audio control
 
 on:
   workflow_dispatch:
@@ -7,45 +7,43 @@ permissions:
   contents: read
 
 concurrency:
-  group: absorb-duo-329-audio-clock-${{ github.ref }}
+  group: absorb-duo-329-audio-xctest-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   audio-clock:
-    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-audio-clock'
-    name: Measure native audio outside Absorb on iOS 27.2
-    runs-on: xcode-27
-    timeout-minutes: 12
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-329-github-audio-xctest'
+    name: Run the foreground audio control through XCTest on iOS 26.5
+    runs-on: macos-26
+    timeout-minutes: 13
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Record the host and run the foreground AVFoundation control
+      - name: Boot iPhone 17 and let Xcode build, install, and run the control
         run: |
           set -euo pipefail
-          mkdir -p artifacts/audio-clock
+          mkdir -p artifacts/audio-xctest
           {
-            printf 'Runner label: xcode-27\nImage: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            printf 'Runner label: macos-26\nImage: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
             sw_vers
             uname -m
             xcodebuild -version
             xcrun --sdk iphonesimulator --show-sdk-version
-          } | tee artifacts/audio-clock/toolchain.txt
+          } | tee artifacts/audio-xctest/toolchain.txt
           test "$(uname -m)" = arm64
-          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
-          /usr/bin/log stream --style compact --level info --predicate \
-            '(process == "CoreSimulatorService" OR process BEGINSWITH "SimLaunchHost" OR process == "installd" OR process == "simdiskimaged") AND (eventMessage CONTAINS[c] "install" OR eventMessage CONTAINS[c] "session" OR eventMessage CONTAINS[c] "unmount" OR eventMessage CONTAINS[c] "failed")' \
-            > artifacts/audio-clock/simulator-host.log 2>&1 &
-          host_events=$!
-          trap 'kill "$host_events" 2>/dev/null || true' EXIT
-          python3 .github/scripts/codemagic-audio-clock.py 2>&1 | tee artifacts/audio-clock/runner.log
-      - name: Preserve boot, install, and playback evidence
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 26.5
+          ruby -e 'require "xcodeproj"; puts Xcodeproj::VERSION' || gem install --user-install xcodeproj -v 1.27.0 --no-document
+          python3 .github/scripts/github-audio-xctest.py 2>&1 | tee artifacts/audio-xctest/runner.log
+      - name: Preserve the XCTest result bundle and clock evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: absorb-329-standalone-audio-clock-${{ github.run_attempt }}
-          path: artifacts/audio-clock/
+          name: absorb-329-audio-xctest-${{ github.run_attempt }}
+          path: |
+            artifacts/audio-xctest/
+            artifacts/audio-clock/fixture.log
           if-no-files-found: warn
           retention-days: 7
