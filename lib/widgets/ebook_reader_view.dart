@@ -3251,6 +3251,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
 
   Map<String, Object?> _readAlongCaptureContext() {
     final view = View.of(context);
+    final player = AudioPlayerService();
     return {
       'displayPx': [view.physicalSize.width, view.physicalSize.height],
       'displayScale': view.devicePixelRatio,
@@ -3261,6 +3262,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
       'spread': _spread.name,
       'sentenceView': _sentenceMode,
       'readAlong': _readAlongOn,
+      'playbackActive': player.currentItemId == widget.itemId && player.isPlaying,
     };
   }
 
@@ -6463,6 +6465,7 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     return readAlongBootstrap(_readAlongColor,
         eink: PlayerSettings.einkMode,
         style: _readAlongStyle,
+        classicRanges: AppPlatform.isIOS,
         fgArgb: p.fgColor.toARGB32(),
         bgArgb: p.bgColor.toARGB32());
   }

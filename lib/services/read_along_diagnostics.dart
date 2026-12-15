@@ -9,6 +9,7 @@ const readAlongSizingCapture = r'''
 (() => {
   const started = performance.now();
   const events = [];
+  const paragraphs = 'p,li,blockquote,h1,h2,h3,h4,h5,h6';
   const tags = new Set(['html', 'body', 'div', 'p', 'span', 'em', 'i', 'b',
     'strong', 'a', 'li', 'td', 'blockquote', 'section', 'article', 'ruby',
     'rt', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'absorb-highlight']);
@@ -81,6 +82,41 @@ const readAlongSizingCapture = r'''
     }
     return null;
   }
+  function paragraph(block) {
+    if (!block?.isConnected) return null;
+    const first = firstText(block);
+    const view = block.ownerDocument.defaultView;
+    return {
+      ms: number(performance.now() - started),
+      host: viewport(window), section: viewport(view),
+      style: style(block),
+      firstGlyphs: first ? glyphs(anchor(first.node, first.start, 6))?.rects : null,
+    };
+  }
+  // Match the exact element across activation. A jump to another section can
+  // replace the paragraph, so in that case there is no comparable baseline.
+  function visibleParagraphs() {
+    const readings = new WeakMap();
+    try {
+      for (const {document: doc} of rendition.getContents()) {
+        const frame = doc.defaultView.frameElement?.getBoundingClientRect();
+        if (!frame) continue;
+        let count = 0;
+        for (const block of doc.querySelectorAll(paragraphs)) {
+          const onScreen = Array.from(block.getClientRects()).some(r =>
+            r.right + frame.left > 0 && r.left + frame.left < innerWidth &&
+            r.bottom + frame.top > 0 && r.top + frame.top < innerHeight);
+          if (onScreen) {
+            readings.set(block, paragraph(block));
+            if (++count === 12) break;
+          }
+        }
+      }
+    } catch (_) { /* The section can change while the reader opens. */ }
+    return readings;
+  }
+  const beforeActivation = visibleParagraphs();
+  let atActivation = new WeakMap();
   function sample(track, phase) {
     try {
       const view = track.doc.defaultView;
@@ -100,12 +136,17 @@ const readAlongSizingCapture = r'''
     try {
       const target = anchor(node, start, length);
       if (!target || target.length < 1) return;
-      const block = target.scope.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6') || target.scope;
+      const block = target.scope.closest(paragraphs) || target.scope;
       const neighbor = firstText(block.nextElementSibling || block.previousElementSibling);
       const doc = node.ownerDocument;
       const view = doc.defaultView;
       const event = {
         kind, paint, rangesSupported: !!view?.CSS?.highlights && typeof view.Highlight === 'function',
+        paragraph: {
+          captureStart: beforeActivation.get(block) || null,
+          readAlongStarted: atActivation.get(block) || null,
+          beforeHighlight: paragraph(block),
+        },
         samples: [],
       };
       current = {doc, event, target, nearby: neighbor && anchor(neighbor.node, neighbor.start, 6)};
@@ -115,6 +156,9 @@ const readAlongSizingCapture = r'''
   }
   const timeout = setTimeout(() => { stopped = true; }, 45000);
   window.__absorbSizingCapture = {
+    readAlongStarted() {
+      if (!stopped) atActivation = visibleParagraphs();
+    },
     transcript(map, word, wordMode, paint) {
       if (stopped || events.length >= 4 || !word) return;
       const [start, end] = word;
@@ -154,7 +198,7 @@ const readAlongSizingCapture = r'''
       current = null;
       clearTimeout(timeout);
       delete window.__absorbSizingCapture;
-      return JSON.stringify({schema: 1, screen: [screen.width, screen.height], events});
+      return JSON.stringify({schema: 2, screen: [screen.width, screen.height], events});
     },
     discard() {
       stopped = true;
