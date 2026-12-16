@@ -35,7 +35,7 @@ jobs:
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           echo "iOS simulator SDK $sdk"
           test "$sdk" = 27.2
-          command -v gtimeout
+          python3 --version
           xcrun simctl list devices available -j > "$RUNNER_TEMP/duo-smoke/devices.json"
           python3 - "$RUNNER_TEMP/duo-smoke/devices.json" <<'PYTHON' >> "$GITHUB_ENV"
           import json, sys
@@ -82,9 +82,18 @@ jobs:
           }
           SWIFT
           xcrun --sdk macosx swiftc "$RUNNER_TEMP/duo-signin.swift" -o "$RUNNER_TEMP/duo-signin"
-          sim() { gtimeout 25 xcrun simctl "$@"; }
+          bounded() {
+            python3 -c 'import subprocess, sys
+          try:
+              result = subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]))
+          except subprocess.TimeoutExpired:
+              print("Timed out:", " ".join(sys.argv[2:]), file=sys.stderr)
+              sys.exit(124)
+          sys.exit(result.returncode)' "$@"
+          }
+          sim() { bounded 25 xcrun simctl "$@"; }
           hinge() {
-            gtimeout 25 bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DUO_UDID" "$@"
+            bounded 25 bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DUO_UDID" "$@"
           }
           display() {
             local expected="$1" json="$2"
@@ -121,8 +130,8 @@ jobs:
             echo "No verified visible sign-in: $label" >&2
             return 1
           }
-          gtimeout 180 xcrun simctl bootstatus "$DUO_UDID" -b | tee "$screenshots/boot.txt"
-          gtimeout 20 xcrun simctl spawn "$DUO_UDID" launchctl list > "$screenshots/launchd.txt"
+          bounded 180 xcrun simctl bootstatus "$DUO_UDID" -b | tee "$screenshots/boot.txt"
+          bounded 20 xcrun simctl spawn "$DUO_UDID" launchctl list > "$screenshots/launchd.txt"
           sim install "$DUO_UDID" build/ios/iphonesimulator/Runner.app
           hinge close
           hinge orient portrait
