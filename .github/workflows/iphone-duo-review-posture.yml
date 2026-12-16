@@ -67,6 +67,8 @@ jobs:
               installer.pods_project.targets.flat_map(&:build_configurations)
             configurations.each do |configuration|
               settings = configuration.build_settings
+              # Whisper omits its Intel implementation on Apple ARM hosts.
+              settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64 i386'
               current = settings['IPHONEOS_DEPLOYMENT_TARGET']
               if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
                 settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
@@ -82,13 +84,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trap 'cp "$RUNNER_TEMP/absorb-original-podfile" ios/Podfile' EXIT
+          cp ios/Flutter/Debug.xcconfig "$RUNNER_TEMP/absorb-original-debug-xcconfig"
+          trap 'cp "$RUNNER_TEMP/absorb-original-podfile" ios/Podfile; cp "$RUNNER_TEMP/absorb-original-debug-xcconfig" ios/Flutter/Debug.xcconfig' EXIT
+          printf '\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64 i386\n' >> ios/Flutter/Debug.xcconfig
           test "$(cat .flutter-version)" = 3.47.0
           git clone --quiet --branch 3.47.0 --depth 1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 4cf24164269a5ebf0c16a028a00727d0e77bbb05
           export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
           flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-pub 2>&1 | tee "$RUNNER_TEMP/duo-smoke/compile.txt"
+          test "$(xcrun lipo -archs build/ios/iphonesimulator/Runner.app/Runner)" = arm64
           git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
           git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
 
