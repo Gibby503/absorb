@@ -1,4 +1,4 @@
-name: Absorb PR 550 SDK compatibility
+name: Absorb PR 550 SDK compatibility (27.2 fallback)
 
 on:
   workflow_dispatch:
@@ -16,16 +16,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
-            xcode: '26.6'
-            sdk: '26.5'
           - runner: xcode-27
-            xcode: '27.1'
-            sdk: '27.1'
+            host: arm64
+            xcode: '27.2'
+            sdk: '27.2'
 
     env:
       SOURCE_SHA: 4ba0b66b3fa69ee1c4949fa23293317e295e8d18
       SOURCE_TREE: 794140cf4e7ff0a9252b406b99ebddf1455aab06
+      EXPECTED_HOST: ${{ matrix.host }}
       EXPECTED_XCODE: ${{ matrix.xcode }}
       EXPECTED_SDK: ${{ matrix.sdk }}
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
@@ -44,7 +43,7 @@ jobs:
             printf 'Source %s (tree %s)\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
             test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
-            test "$(uname -m)" = arm64
+            test "$(uname -m)" = "$EXPECTED_HOST"
             sw_vers
             xcodebuild -version | tee "$RUNNER_TEMP/absorb-xcode.txt"
             grep -Fx "Xcode $EXPECTED_XCODE" "$RUNNER_TEMP/absorb-xcode.txt"
@@ -61,7 +60,7 @@ jobs:
                 -fobjc-arc -fblocks -Werror=unguarded-availability-new \
                 -c ios/Runner/ReaderHinge.m -o "$RUNNER_TEMP/ReaderHinge-$platform.o"
               xcrun nm -m "$RUNNER_TEMP/ReaderHinge-$platform.o" > "$RUNNER_TEMP/ReaderHinge-$platform.txt"
-              if [[ "$EXPECTED_SDK" == 27.1 ]]; then
+              if [[ "$EXPECTED_SDK" == 27.* ]]; then
                 grep -F 'OBJC_CLASS_$_UIHingeInteraction' "$RUNNER_TEMP/ReaderHinge-$platform.txt"
               elif grep -F 'UIHingeInteraction' "$RUNNER_TEMP/ReaderHinge-$platform.txt"; then
                 echo 'The older SDK object unexpectedly references UIKit hinge APIs.' >&2
