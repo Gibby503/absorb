@@ -1,300 +1,123 @@
-definitions:
-  scripts:
-    - &notify_discord_start
-      name: Notify Discord (build started)
-      script: |
-        if [ -z "$DISCORD_WEBHOOK_URL" ]; then exit 0; fi
-        VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//')
-        curl -sS -X POST "$DISCORD_WEBHOOK_URL" \
-          -H "Content-Type: application/json" \
-          -d "{\"embeds\":[{\"title\":\"Build started\",\"description\":\"**$CM_WORKFLOW_NAME** v$VERSION\\n[Build log]($CM_BUILD_URL)\",\"color\":3447003}]}" \
-          > /dev/null 2>&1 || true
-
-    - &notify_discord_end
-      name: Notify Discord (build finished)
-      script: |
-        if [ -z "$DISCORD_WEBHOOK_URL" ]; then exit 0; fi
-        VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//')
-        if [ "$CM_BUILD_STATUS" = "success" ]; then
-          TITLE="Build successful"
-          COLOR=3066993
-        else
-          TITLE="Build failed"
-          COLOR=15158332
-        fi
-        curl -sS -X POST "$DISCORD_WEBHOOK_URL" \
-          -H "Content-Type: application/json" \
-          -d "{\"embeds\":[{\"title\":\"$TITLE\",\"description\":\"**$CM_WORKFLOW_NAME** v$VERSION\\n[Build log]($CM_BUILD_URL)\",\"color\":$COLOR}]}" \
-          > /dev/null 2>&1 || true
-
 workflows:
-  github-release:
-    name: GitHub APK Only
-    max_build_duration: 60
+  pr550-xcode-27-2:
+    name: PR 550 unsigned arm64 compile / Xcode 27.2
     instance_type: mac_mini_m2
+    max_build_duration: 38
     environment:
-      android_signing:
-        - absorb_keystore
-      groups:
-        - github_credentials
-        - discord_notifications
-      flutter: stable
-      java: 17
+      xcode: '27.2'
+      vars:
+        SOURCE_SHA: 4ba0b66b3fa69ee1c4949fa23293317e295e8d18
+        SOURCE_TREE: 794140cf4e7ff0a9252b406b99ebddf1455aab06
+        EXPECTED_XCODE: '27.2'
+        EXPECTED_SDK: '27.2'
+        DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
     scripts:
-      - *notify_discord_start
-      - name: Set up key.properties
-        script: |
-          cat >> $CM_BUILD_DIR/android/key.properties <<EOF
-          storePassword=$CM_KEYSTORE_PASSWORD
-          keyPassword=$CM_KEY_PASSWORD
-          keyAlias=$CM_KEY_ALIAS
-          storeFile=$CM_KEYSTORE_PATH
-          EOF
-      - name: Build universal and split GitHub APKs
-        script: bash scripts/build-github-apks
-      - name: Publish to GitHub Draft Release
-        script: |
-          VERSION="v$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //' | cut -d'+' -f1)"
-          UNIVERSAL=$(ls build/app/outputs/apk/github/release/*-universal*.apk)
-          if gh release view "$VERSION" --repo "$CM_REPO_SLUG" &>/dev/null; then
-            gh release upload "$VERSION" "$UNIVERSAL" --clobber --repo "$CM_REPO_SLUG"
-          else
-            gh release create "$VERSION" "$UNIVERSAL" --draft --title "$VERSION" --repo "$CM_REPO_SLUG"
-          fi
-          for apk in build/app/outputs/apk/github/release/*.apk; do
-            [ "$apk" = "$UNIVERSAL" ] && continue
-            gh release upload "$VERSION" "$apk" --clobber --repo "$CM_REPO_SLUG"
+    - name: Check out the exact PR source
+      script: |
+        set -euo pipefail
+        test "${CM_BRANCH:-}" = iphone-duo-pr550-sdk-verification
+        cd "$CM_BUILD_DIR"
+        git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
+        git checkout --detach "$SOURCE_SHA"
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+        test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+        mkdir -p "$CM_BUILD_DIR/pr550-logs"
+    - name: Verify exact revision and compile hinge against UIKit
+      script: |
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        export PR550_CHECK_DIR="$CM_BUILD_DIR/pr550-logs"
+        {
+          printf 'Source %s (tree %s)\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test "$(uname -m)" = "$EXPECTED_HOST"
+          sw_vers
+          xcodebuild -version | tee "$PR550_CHECK_DIR/absorb-xcode.txt"
+          grep -Fx "Xcode $EXPECTED_XCODE" "$PR550_CHECK_DIR/absorb-xcode.txt"
+          for platform in iphoneos iphonesimulator; do
+            sdk="$(xcrun --sdk "$platform" --show-sdk-version)"
+            printf '%s SDK %s\n' "$platform" "$sdk"
+            test "$sdk" = "$EXPECTED_SDK"
+            deployment=-mios-version-min=15.0
+            if [[ "$platform" == iphonesimulator ]]; then
+              deployment=-mios-simulator-version-min=15.0
+            fi
+            xcrun --sdk "$platform" clang -arch arm64 "$deployment" \
+              -isysroot "$(xcrun --sdk "$platform" --show-sdk-path)" \
+              -fobjc-arc -fblocks -Werror=unguarded-availability-new \
+              -c ios/Runner/ReaderHinge.m -o "$PR550_CHECK_DIR/ReaderHinge-$platform.o"
+            xcrun nm -m "$PR550_CHECK_DIR/ReaderHinge-$platform.o" > "$PR550_CHECK_DIR/ReaderHinge-$platform.txt"
+            if [[ "$EXPECTED_SDK" == 27.* ]]; then
+              grep -F 'OBJC_CLASS_$_UIHingeInteraction' "$PR550_CHECK_DIR/ReaderHinge-$platform.txt"
+            elif grep -F 'UIHingeInteraction' "$PR550_CHECK_DIR/ReaderHinge-$platform.txt"; then
+              echo 'The older SDK object unexpectedly references UIKit hinge APIs.' >&2
+              exit 1
+            fi
           done
-    artifacts:
-      - build/app/outputs/apk/github/release/*.apk
-    publishing:
-      scripts:
-        - *notify_discord_end
+        } 2>&1 | tee "$PR550_CHECK_DIR/absorb-sdk.txt"
+    - name: Align generated CocoaPods targets with Runner's iOS 15 minimum
+      script: |
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        export PR550_CHECK_DIR="$CM_BUILD_DIR/pr550-logs"
+        python3 - <<'PYTHON'
+        from pathlib import Path
+        from shutil import copyfile
+        import os
 
-  android-release:
-    name: Android Release (GitHub + Play Store)
-    max_build_duration: 60
-    instance_type: mac_mini_m2
-    environment:
-      android_signing:
-        - absorb_keystore
-      groups:
-        - github_credentials
-        - discord_notifications
-      flutter: stable
-      java: 17
-    scripts:
-      - *notify_discord_start
-      - name: Set up key.properties
-        script: |
-          cat >> $CM_BUILD_DIR/android/key.properties <<EOF
-          storePassword=$CM_KEYSTORE_PASSWORD
-          keyPassword=$CM_KEY_PASSWORD
-          keyAlias=$CM_KEY_ALIAS
-          storeFile=$CM_KEYSTORE_PATH
-          EOF
-      - name: Build universal and split GitHub APKs
-        script: bash scripts/build-github-apks
-      - name: Build Play Store AAB
-        script: flutter build appbundle --release --flavor playstore --dart-define=PLAYSTORE_BUILD=true
-      - name: Rename AAB with version
-        script: |
-          RAW=$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //')
-          AAB_SRC=$(ls build/app/outputs/bundle/playstoreRelease/*.aab | head -1)
-          mv "$AAB_SRC" "build/app/outputs/bundle/playstoreRelease/absorb-${RAW}.aab"
-      - name: Publish to GitHub Draft Release
-        script: |
-          VERSION="v$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //' | cut -d'+' -f1)"
-          UNIVERSAL=$(ls build/app/outputs/apk/github/release/*-universal*.apk)
-          if gh release view "$VERSION" --repo "$CM_REPO_SLUG" &>/dev/null; then
-            gh release upload "$VERSION" "$UNIVERSAL" --clobber --repo "$CM_REPO_SLUG"
-          else
-            gh release create "$VERSION" "$UNIVERSAL" --draft --title "$VERSION" --repo "$CM_REPO_SLUG"
-          fi
-          for apk in build/app/outputs/apk/github/release/*.apk; do
-            [ "$apk" = "$UNIVERSAL" ] && continue
-            gh release upload "$VERSION" "$apk" --clobber --repo "$CM_REPO_SLUG"
-          done
-          for aab in build/app/outputs/bundle/playstoreRelease/*.aab; do
-            gh release upload "$VERSION" "$aab" --clobber --repo "$CM_REPO_SLUG"
-          done
+        podfile = Path('ios/Podfile')
+        source = podfile.read_text()
+        placeholder = "# platform :ios, '13.0'"
+        hook = '    flutter_additional_ios_build_settings(target)\n  end\nend'
+        assert source.count(placeholder) == source.count(hook) == 1
+        floor = """    flutter_additional_ios_build_settings(target)
+          end
+          minimum = Gem::Version.new('15.0')
+          configurations = installer.pods_project.build_configurations +
+            installer.pods_project.targets.flat_map(&:build_configurations)
+          configurations.each do |configuration|
+            settings = configuration.build_settings
+            current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+            if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+              settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+            end
+          end
+        end"""
+        copyfile(podfile, Path(os.environ['PR550_CHECK_DIR']) / 'absorb-original-podfile')
+        podfile.write_text(source.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+        print("Transient CI build configuration: generated CocoaPods targets below iOS 15.0 now match Runner's minimum.")
+        PYTHON
+    - name: Build exact source without codesigning
+      script: |
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        export PR550_CHECK_DIR="$CM_BUILD_DIR/pr550-logs"
+        trap 'cp "$PR550_CHECK_DIR/absorb-original-podfile" ios/Podfile' EXIT
+        test "$(cat .flutter-version)" = 3.47.0
+        git clone --quiet --branch 3.47.0 --depth 1 https://github.com/flutter/flutter.git "$PR550_CHECK_DIR/flutter"
+        test "$(git -C "$PR550_CHECK_DIR/flutter" rev-parse HEAD)" = 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+        export PATH="$PR550_CHECK_DIR/flutter/bin:$PATH"
+        flutter --version
+        flutter pub get --enforce-lockfile
+        flutter build ios --release --no-codesign --no-pub 2>&1 | tee "$PR550_CHECK_DIR/absorb-compile.txt"
+    - name: Verify iPhoneOS output and original identity
+      script: |
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        export PR550_CHECK_DIR="$CM_BUILD_DIR/pr550-logs"
+        app=build/ios/iphoneos/Runner.app
+        test "$(xcrun lipo -archs "$app/Runner")" = arm64
+        xcrun vtool -arch arm64 -show-build "$app/Runner" | tee "$PR550_CHECK_DIR/absorb-macho.txt"
+        grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$PR550_CHECK_DIR/absorb-macho.txt"
+        plist="$app/Info.plist"
+        for pair in 'CFBundleIdentifier=com.barnabas.absorb' 'CFBundleDisplayName=Absorb' "DTSDKName=iphoneos$EXPECTED_SDK"; do
+          key="${pair%%=*}"
+          value=$(/usr/libexec/PlistBuddy -c "Print $key" "$plist")
+          test "$value" = "${pair#*=}"
+          printf '%s = %s\n' "$key" "$value"
+        done | tee "$PR550_CHECK_DIR/absorb-metadata.txt"
+        test -z "$(find "$app" -name embedded.mobileprovision -print -quit)"
+        git diff --exit-code -- ios/Runner/ReaderHinge.m ios/Runner/Runner-Bridging-Header.h ios/Runner/SceneDelegate.swift
     artifacts:
-      - build/app/outputs/apk/github/release/*.apk
-      - build/app/outputs/bundle/playstoreRelease/*.aab
-    publishing:
-      scripts:
-        - *notify_discord_end
-
-  ios-release:
-    name: iOS Release
-    max_build_duration: 60
-    instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: Apple Dev Key
-    environment:
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.barnabas.absorb
-      groups:
-        - github_credentials
-        - discord_notifications
-      flutter: stable
-      xcode: latest
-    scripts:
-      - *notify_discord_start
-      - name: Set up code signing
-        script: xcode-project use-profiles
-      - name: Build IPA
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
-      - name: Rename IPA with version
-        script: |
-          RAW=$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //')
-          IPA_SRC=$(ls build/ios/ipa/*.ipa | head -1)
-          mv "$IPA_SRC" "build/ios/ipa/absorb-${RAW}.ipa"
-      - name: Publish IPA to GitHub Draft Release
-        script: |
-          VERSION="v$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //' | cut -d'+' -f1)"
-          if gh release view "$VERSION" --repo "$CM_REPO_SLUG" &>/dev/null; then
-            gh release upload "$VERSION" \
-              build/ios/ipa/*.ipa \
-              --clobber \
-              --repo "$CM_REPO_SLUG"
-          else
-            gh release create "$VERSION" \
-              build/ios/ipa/*.ipa \
-              --draft \
-              --title "$VERSION" \
-              --repo "$CM_REPO_SLUG"
-          fi
-      - name: Publish to TestFlight
-        script: |
-          # Replaces the auto `publishing.app_store_connect.submit_to_testflight`
-          # so we can attach optional TestFlight "What to Test" notes
-          # (BETA_TEST_NOTES) and assign the build to a beta group
-          # (BETA_GROUP). Caller (scripts/codemagic-ios.sh) sets the env vars
-          # when triggering; if unset, the build is uploaded without them.
-          IPA_PATH=$(ls build/ios/ipa/*.ipa | head -1)
-          ARGS=(--path "$IPA_PATH" --testflight)
-          if [ -n "$BETA_TEST_NOTES" ]; then
-            echo "  + TestFlight notes ($(printf '%s' "$BETA_TEST_NOTES" | wc -c) chars)"
-            ARGS+=(--whats-new "$BETA_TEST_NOTES" --locale en-US)
-          fi
-          if [ -n "$BETA_GROUP" ]; then
-            echo "  + Beta group: $BETA_GROUP"
-            ARGS+=(--beta-group "$BETA_GROUP")
-          fi
-          app-store-connect publish "${ARGS[@]}"
-    artifacts:
-      - build/ios/ipa/*.ipa
-    publishing:
-      scripts:
-        - *notify_discord_end
-
-  ios-altstore:
-    name: iOS AltStore Build
-    max_build_duration: 60
-    instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: Apple Dev Key
-    environment:
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.barnabas.absorb
-      groups:
-        - discord_notifications
-      flutter: stable
-      xcode: latest
-    scripts:
-      - *notify_discord_start
-      - name: Set up code signing
-        script: xcode-project use-profiles
-      - name: Build IPA
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
-    artifacts:
-      - build/ios/ipa/*.ipa
-    publishing:
-      scripts:
-        - *notify_discord_end
-
-  all-release:
-    name: All Platforms Release (APK + AAB + IPA to GitHub + TestFlight)
-    max_build_duration: 120
-    instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: Apple Dev Key
-    environment:
-      android_signing:
-        - absorb_keystore
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.barnabas.absorb
-      groups:
-        - github_credentials
-        - discord_notifications
-      flutter: stable
-      java: 17
-      xcode: latest
-    scripts:
-      - *notify_discord_start
-      - name: Set up key.properties
-        script: |
-          cat >> $CM_BUILD_DIR/android/key.properties <<EOF
-          storePassword=$CM_KEYSTORE_PASSWORD
-          keyPassword=$CM_KEY_PASSWORD
-          keyAlias=$CM_KEY_ALIAS
-          storeFile=$CM_KEYSTORE_PATH
-          EOF
-      - name: Set up iOS code signing
-        script: xcode-project use-profiles
-      - name: Build universal and split GitHub APKs
-        script: bash scripts/build-github-apks
-      - name: Build Play Store AAB
-        script: flutter build appbundle --release --flavor playstore --dart-define=PLAYSTORE_BUILD=true
-      - name: Build iOS IPA
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
-      - name: Rename AAB and IPA with version
-        script: |
-          RAW=$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //')
-          AAB_SRC=$(ls build/app/outputs/bundle/playstoreRelease/*.aab | head -1)
-          mv "$AAB_SRC" "build/app/outputs/bundle/playstoreRelease/absorb-${RAW}.aab"
-          IPA_SRC=$(ls build/ios/ipa/*.ipa | head -1)
-          mv "$IPA_SRC" "build/ios/ipa/absorb-${RAW}.ipa"
-      - name: Publish all to GitHub Draft Release
-        script: |
-          VERSION="v$(grep 'version:' pubspec.yaml | head -1 | sed 's/version: //' | cut -d'+' -f1)"
-          UNIVERSAL=$(ls build/app/outputs/apk/github/release/*-universal*.apk)
-          if gh release view "$VERSION" --repo "$CM_REPO_SLUG" &>/dev/null; then
-            gh release upload "$VERSION" "$UNIVERSAL" --clobber --repo "$CM_REPO_SLUG"
-          else
-            gh release create "$VERSION" "$UNIVERSAL" --draft --title "$VERSION" --repo "$CM_REPO_SLUG"
-          fi
-          for apk in build/app/outputs/apk/github/release/*.apk; do
-            [ "$apk" = "$UNIVERSAL" ] && continue
-            gh release upload "$VERSION" "$apk" --clobber --repo "$CM_REPO_SLUG"
-          done
-          for artifact in build/app/outputs/bundle/playstoreRelease/*.aab build/ios/ipa/*.ipa; do
-            gh release upload "$VERSION" "$artifact" --clobber --repo "$CM_REPO_SLUG"
-          done
-      - name: Publish to TestFlight
-        script: |
-          # Mirrors the ios-release workflow's explicit publish so this
-          # all-platforms workflow also picks up BETA_TEST_NOTES and
-          # BETA_GROUP env vars when set by scripts/codemagic-ios.sh.
-          IPA_PATH=$(ls build/ios/ipa/*.ipa | head -1)
-          ARGS=(--path "$IPA_PATH" --testflight)
-          if [ -n "$BETA_TEST_NOTES" ]; then
-            echo "  + TestFlight notes ($(printf '%s' "$BETA_TEST_NOTES" | wc -c) chars)"
-            ARGS+=(--whats-new "$BETA_TEST_NOTES" --locale en-US)
-          fi
-          if [ -n "$BETA_GROUP" ]; then
-            echo "  + Beta group: $BETA_GROUP"
-            ARGS+=(--beta-group "$BETA_GROUP")
-          fi
-          app-store-connect publish "${ARGS[@]}"
-    artifacts:
-      - build/app/outputs/apk/github/release/*.apk
-      - build/app/outputs/bundle/playstoreRelease/*.aab
-      - build/ios/ipa/*.ipa
-    publishing:
-      scripts:
-        - *notify_discord_end
+    - pr550-logs/*.txt
