@@ -46,10 +46,43 @@ jobs:
           print(f"DUO_UDID={duo[0]['udid']}")
           PYTHON
 
+      - name: Align generated CocoaPods targets with Runner's iOS 15 minimum
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          from shutil import copyfile
+          import os
+
+          podfile = Path('ios/Podfile')
+          source = podfile.read_text()
+          placeholder = "# platform :ios, '13.0'"
+          hook = '    flutter_additional_ios_build_settings(target)\n  end\nend'
+          assert source.count(placeholder) == source.count(hook) == 1
+          floor = """    flutter_additional_ios_build_settings(target)
+            end
+            minimum = Gem::Version.new('15.0')
+            configurations = installer.pods_project.build_configurations +
+              installer.pods_project.targets.flat_map(&:build_configurations)
+            configurations.each do |configuration|
+              settings = configuration.build_settings
+              current = settings['IPHONEOS_DEPLOYMENT_TARGET']
+              if current.nil? || (Gem::Version.correct?(current) && Gem::Version.new(current) < minimum)
+                settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+              end
+            end
+          end"""
+          copyfile(podfile, Path(os.environ['RUNNER_TEMP']) / 'absorb-original-podfile')
+          podfile.write_text(source.replace(placeholder, "platform :ios, '15.0'").replace(hook, floor))
+          print("Transient CI build configuration: generated CocoaPods targets below iOS 15.0 now match Runner's minimum.")
+          PYTHON
+
       - name: Build the app before booting the simulator
         shell: bash
         run: |
           set -euo pipefail
+          trap 'cp "$RUNNER_TEMP/absorb-original-podfile" ios/Podfile' EXIT
           test "$(cat .flutter-version)" = 3.47.0
           git clone --quiet --branch 3.47.0 --depth 1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 4cf24164269a5ebf0c16a028a00727d0e77bbb05
