@@ -8,6 +8,7 @@ workflows:
       vars:
         SOURCE_SHA: 4ba0b66b3fa69ee1c4949fa23293317e295e8d18
         SOURCE_TREE: 794140cf4e7ff0a9252b406b99ebddf1455aab06
+        EXPECTED_HOST: arm64
         EXPECTED_XCODE: '27.2'
         EXPECTED_SDK: '27.2'
         DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
@@ -31,7 +32,9 @@ workflows:
           printf 'Source %s (tree %s)\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
-          test "$(uname -m)" = "$EXPECTED_HOST"
+          host="$(uname -m)"
+          printf 'Host architecture %s (expected %s)\n' "$host" "$EXPECTED_HOST"
+          test "$host" = "$EXPECTED_HOST"
           sw_vers
           xcodebuild -version | tee "$PR550_CHECK_DIR/absorb-xcode.txt"
           grep -Fx "Xcode $EXPECTED_XCODE" "$PR550_CHECK_DIR/absorb-xcode.txt"
