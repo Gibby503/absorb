@@ -1,0 +1,153 @@
+name: Absorb PR 550 Duo launch smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  duo:
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-pr550-sdk-verification'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      SOURCE_SHA: 4ba0b66b3fa69ee1c4949fa23293317e295e8d18
+      SOURCE_TREE: 794140cf4e7ff0a9252b406b99ebddf1455aab06
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      BUNDLE: com.barnabas.absorb
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify SDK and availability of a real Duo simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/duo-smoke"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iOS simulator SDK $sdk"
+          test "$sdk" = 27.2
+          command -v gtimeout
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/duo-smoke/devices.json"
+          python3 - "$RUNNER_TEMP/duo-smoke/devices.json" <<'PYTHON' >> "$GITHUB_ENV"
+          import json, sys
+          devices = json.load(open(sys.argv[1]))["devices"]
+          runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+          duo = [d for d in devices.get(runtime, []) if d["name"] == "iPhone Duo"]
+          assert duo, "The actual iOS 27.2 iPhone Duo runtime is unavailable"
+          print(f"DUO_UDID={duo[0]['udid']}")
+          PYTHON
+
+      - name: Build the app before booting the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat .flutter-version)" = 3.47.0
+          git clone --quiet --branch 3.47.0 --depth 1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
+          flutter pub get --enforce-lockfile
+          flutter build ios --simulator --debug --no-pub 2>&1 | tee "$RUNNER_TEMP/duo-smoke/compile.txt"
+          git clone --quiet https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
+          git -C "$RUNNER_TEMP/hinge" checkout --quiet --detach 06cb720276281da7f1aadd3874acb0d0ae5eb2b5
+
+      - name: Confirm rendered sign-in on both displays after cold and live launch
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          screenshots="$RUNNER_TEMP/duo-smoke"
+          cat > "$RUNNER_TEMP/duo-signin.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+
+          let request = VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          let screenshot = URL(fileURLWithPath: CommandLine.arguments[1])
+          try VNImageRequestHandler(url: screenshot).perform([request])
+          let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+          let words = strings.joined(separator: " ").lowercased()
+            .split { !$0.isLetter }.joined(separator: " ")
+          print(words)
+          if !words.contains("connect to your server") || !words.contains("server address") {
+            exit(1)
+          }
+          SWIFT
+          xcrun --sdk macosx swiftc "$RUNNER_TEMP/duo-signin.swift" -o "$RUNNER_TEMP/duo-signin"
+          sim() { gtimeout 25 xcrun simctl "$@"; }
+          hinge() {
+            gtimeout 25 bash "$RUNNER_TEMP/hinge/skills/hinge/scripts/hinge" --device "$DUO_UDID" "$@"
+          }
+          display() {
+            local expected="$1" json="$2"
+            hinge posture --json > "$json"
+            python3 - "$expected" "$json" <<'PYTHON'
+          import json, sys
+          expected, path = sys.argv[1:]
+          posture = json.load(open(path))
+          assert posture["device"]["name"] == "iPhone Duo", posture
+          outer, inner = sorted(posture["displays"], key=lambda d: d["size"][0] * d["size"][1])
+          assert sorted(outer["size"]) == [1398, 2034], posture
+          assert sorted(inner["size"]) == [2007, 2853], posture
+          active, inactive = (inner, outer) if expected == "inner" else (outer, inner)
+          assert active["active"] and not inactive["active"], posture
+          assert posture["activeDisplay"] == active["name"] and active["backlight"] != "off", posture
+          if expected == "inner":
+              assert posture["angle"] >= 175 and active["rotation"] in ("rot90", "rot270"), posture
+          else:
+              assert posture["angle"] <= 5, posture
+          print(active["id"])
+          PYTHON
+          }
+          sample() {
+            local label="$1" posture="$2" screen
+            for attempt in 1 2 3 4 5 6; do
+              if screen="$(display "$posture" "$screenshots/$label-display.json")" &&
+                 sim io "$DUO_UDID" screenshot --display="$screen" "$screenshots/$label.png" &&
+                 "$RUNNER_TEMP/duo-signin" "$screenshots/$label.png" > "$screenshots/$label-ocr.txt"; then
+                echo "Visible sign-in: $label"
+                return
+              fi
+              sleep 3
+            done
+            echo "No verified visible sign-in: $label" >&2
+            return 1
+          }
+          gtimeout 180 xcrun simctl bootstatus "$DUO_UDID" -b | tee "$screenshots/boot.txt"
+          gtimeout 20 xcrun simctl spawn "$DUO_UDID" launchctl list > "$screenshots/launchd.txt"
+          sim install "$DUO_UDID" build/ios/iphonesimulator/Runner.app
+          hinge close
+          hinge orient portrait
+          hinge sweep 0 180 2
+          sleep 4
+          display inner "$screenshots/initial-inner-display.json"
+          sim launch "$DUO_UDID" "$BUNDLE"
+          sample inner-cold inner
+          sleep 10
+          sample inner-idle inner
+          sim terminate "$DUO_UDID" "$BUNDLE"
+          hinge close
+          hinge orient portrait
+          sleep 4
+          display outer "$screenshots/initial-outer-display.json"
+          sim launch "$DUO_UDID" "$BUNDLE"
+          sample outer-cold outer
+          sleep 10
+          sample outer-idle outer
+          hinge sweep 0 180 2
+          sample live-unfold inner
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pr550-duo-launch-smoke
+          path: ${{ runner.temp }}/duo-smoke
+          retention-days: 7
