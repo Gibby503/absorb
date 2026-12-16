@@ -1,0 +1,110 @@
+name: Absorb PR 550 SDK compatibility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    if: github.repository == 'Gibby503/absorb' && github.ref == 'refs/heads/iphone-duo-pr550-sdk-verification'
+    name: Arm64 device (Xcode ${{ matrix.xcode }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            xcode: '26.6'
+            sdk: '26.5'
+          - runner: xcode-27
+            xcode: '27.1'
+            sdk: '27.1'
+
+    env:
+      SOURCE_SHA: 4ba0b66b3fa69ee1c4949fa23293317e295e8d18
+      SOURCE_TREE: 794140cf4e7ff0a9252b406b99ebddf1455aab06
+      EXPECTED_XCODE: ${{ matrix.xcode }}
+      EXPECTED_SDK: ${{ matrix.sdk }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify exact revision and compile hinge against UIKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            printf 'Source %s (tree %s)\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+            test "$(uname -m)" = arm64
+            sw_vers
+            xcodebuild -version | tee "$RUNNER_TEMP/absorb-xcode.txt"
+            grep -Fx "Xcode $EXPECTED_XCODE" "$RUNNER_TEMP/absorb-xcode.txt"
+            for platform in iphoneos iphonesimulator; do
+              sdk="$(xcrun --sdk "$platform" --show-sdk-version)"
+              printf '%s SDK %s\n' "$platform" "$sdk"
+              test "$sdk" = "$EXPECTED_SDK"
+              deployment=-mios-version-min=15.0
+              if [[ "$platform" == iphonesimulator ]]; then
+                deployment=-mios-simulator-version-min=15.0
+              fi
+              xcrun --sdk "$platform" clang -arch arm64 "$deployment" \
+                -isysroot "$(xcrun --sdk "$platform" --show-sdk-path)" \
+                -fobjc-arc -fblocks -Werror=unguarded-availability-new \
+                -c ios/Runner/ReaderHinge.m -o "$RUNNER_TEMP/ReaderHinge-$platform.o"
+              xcrun nm -m "$RUNNER_TEMP/ReaderHinge-$platform.o" > "$RUNNER_TEMP/ReaderHinge-$platform.txt"
+              if [[ "$EXPECTED_SDK" == 27.1 ]]; then
+                grep -F 'OBJC_CLASS_$_UIHingeInteraction' "$RUNNER_TEMP/ReaderHinge-$platform.txt"
+              elif grep -F 'UIHingeInteraction' "$RUNNER_TEMP/ReaderHinge-$platform.txt"; then
+                echo 'The older SDK object unexpectedly references UIKit hinge APIs.' >&2
+                exit 1
+              fi
+            done
+          } 2>&1 | tee "$RUNNER_TEMP/absorb-sdk.txt"
+
+      - name: Build exact source without codesigning
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat .flutter-version)" = 3.47.0
+          git clone --quiet --branch 3.47.0 --depth 1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 4cf24164269a5ebf0c16a028a00727d0e77bbb05
+          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
+          flutter --version
+          flutter pub get --enforce-lockfile
+          flutter build ios --release --no-codesign --no-pub 2>&1 | tee "$RUNNER_TEMP/absorb-compile.txt"
+
+      - name: Verify iPhoneOS output and original identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          test "$(xcrun lipo -archs "$app/Runner")" = arm64
+          xcrun vtool -arch arm64 -show-build "$app/Runner" | tee "$RUNNER_TEMP/absorb-macho.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/absorb-macho.txt"
+          plist="$app/Info.plist"
+          for pair in 'CFBundleIdentifier=com.barnabas.absorb' 'CFBundleDisplayName=Absorb' "DTSDKName=iphoneos$EXPECTED_SDK"; do
+            key="${pair%%=*}"
+            value=$(/usr/libexec/PlistBuddy -c "Print $key" "$plist")
+            test "$value" = "${pair#*=}"
+            printf '%s = %s\n' "$key" "$value"
+          done | tee "$RUNNER_TEMP/absorb-metadata.txt"
+          test -z "$(find "$app" -name embedded.mobileprovision -print -quit)"
+          git diff --exit-code -- ios/Runner/ReaderHinge.m ios/Runner/Runner-Bridging-Header.h ios/Runner/SceneDelegate.swift
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pr550-xcode-${{ matrix.xcode }}-logs
+          path: |
+            ${{ runner.temp }}/absorb-*.txt
+            ${{ runner.temp }}/ReaderHinge-*.txt
+          retention-days: 7
