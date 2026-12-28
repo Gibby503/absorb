@@ -182,6 +182,7 @@ function loadBook(data, cfi, initialXPath, manager, flow, spread, snap, allowScr
     lastRenderOpts.offset = Math.round((window.innerHeight || 800) * 2);
   }
   rendition = book.renderTo("viewer", lastRenderOpts);
+  registerReaderFontScaling(rendition);
   holdSpotThroughResize(rendition);
   var turnsFor = rendition;
   rendition.started.then(function () {
@@ -3430,6 +3431,7 @@ function autoScrollStart(wpm, eink) {
   blindPaused = false;
   var liveRendition = rendition;
   blindRendition = book.renderTo("viewerNext", lastRenderOpts);
+  registerReaderFontScaling(blindRendition);
   window.__absorbBlindRendition = blindRendition;
   try {
     blindRendition.hooks.content.register(function (contents) {
@@ -3581,11 +3583,78 @@ function autoScrollActive() {
   return blindRendition !== null || glideActive;
 }
 
+var readerFontScaleProperty = "--absorb-reader-font-scale";
+var readerFontDocuments = new WeakMap();
+
+function scaleAbsoluteFontSize(style) {
+  if (!style) return;
+  var size = style.getPropertyValue("font-size").trim();
+  if (!/^(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|in|cm|mm|q)$/i.test(size)) return;
+  style.setProperty("font-size", "calc(" + size + " * var(" + readerFontScaleProperty + ", 1))",
+    style.getPropertyPriority("font-size"));
+}
+
+function scaleBookFontRules(rules) {
+  if (!rules) return;
+  Array.prototype.forEach.call(rules, function (rule) {
+    scaleAbsoluteFontSize(rule.style);
+    if (rule.styleSheet) scaleBookFontSheet(rule.styleSheet);
+    else if (rule.cssRules) scaleBookFontRules(rule.cssRules);
+  });
+}
+
+function scaleBookFontSheet(sheet) {
+  // An external stylesheet can be readable by the chapter but not its script.
+  try { scaleBookFontRules(sheet.cssRules); } catch (e) {}
+}
+
+function applyReaderFontScale(r, contents) {
+  var layout = r.manager && r.manager.layout;
+  if (layout && layout.name === "pre-paginated") return;
+  var doc = contents.document;
+  if (!doc || !doc.body) return;
+  var root = doc.documentElement;
+  // 16 px is the reader's default. Body-relative styles already follow the
+  // epub.js body size. Scale author absolute sizes and the rem base separately
+  // so headings, notes and emphasis keep their proportions.
+  var scale = Number(lastTheme.fontSize) / 16;
+  if (!isFinite(scale) || scale <= 0) return;
+  var fonts = readerFontDocuments.get(doc);
+  if (!fonts) {
+    if (scale === 1) return;
+    fonts = {
+      rootSize: contents.window.getComputedStyle(root).fontSize,
+      inlineSize: root.style.getPropertyValue("font-size"),
+      inlinePriority: root.style.getPropertyPriority("font-size")
+    };
+    readerFontDocuments.set(doc, fonts);
+    Array.prototype.forEach.call(doc.styleSheets, scaleBookFontSheet);
+    Array.prototype.forEach.call(doc.body.querySelectorAll("[style]"), function (el) {
+      scaleAbsoluteFontSize(el.style);
+    });
+  }
+  root.style.setProperty(readerFontScaleProperty, String(scale));
+  if (scale === 1) {
+    root.style.setProperty("font-size", fonts.inlineSize, fonts.inlinePriority);
+  } else {
+    root.style.setProperty("font-size", "calc(" + fonts.rootSize + " * var(" + readerFontScaleProperty + "))", "important");
+  }
+}
+
+function registerReaderFontScaling(r) {
+  r.hooks.content.register(function (contents) { applyReaderFontScale(r, contents); });
+}
+
 function setFontSize(fontSize) {
   lastTheme.fontSize = fontSize;
   rendition.themes.fontSize(`${fontSize}px`);
+  rendition.getContents().forEach(function (contents) { applyReaderFontScale(rendition, contents); });
   rendition.reportLocation();
-  if (blindRendition) autoScrollResync();
+  if (blindRendition) {
+    blindRendition.themes.fontSize(`${fontSize}px`);
+    blindRendition.getContents().forEach(function (contents) { applyReaderFontScale(blindRendition, contents); });
+    autoScrollResync();
+  }
 }
 
 //get current page text
