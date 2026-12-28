@@ -1764,7 +1764,6 @@ function loadBook(data, cfi, initialXPath, manager, flow, spread, snap, allowScr
       // Ignore errors
     }
   });
-  rendition.themes.fontSize(fontSize + "px");
   //set background and foreground color
   updateTheme(backgroundColor, foregroundColor);
 }
@@ -2955,7 +2954,7 @@ function blindThemeApply(r) {
       if (def && def.rules) r.themes.register(key, def.rules);
     });
     if (name && defs[name]) r.themes.select(name);
-    // font-size and friends live in overrides, not in the theme rules
+    // Copy the active epub.js overrides as well as the theme rules.
     var ov = liveThemes._overrides || {};
     Object.keys(ov).forEach(function (key) {
       var o = ov[key];
@@ -3583,78 +3582,135 @@ function autoScrollActive() {
   return blindRendition !== null || glideActive;
 }
 
-var readerFontScaleProperty = "--absorb-reader-font-scale";
+var readerDefaultFontSize = 16;
 var readerFontDocuments = new WeakMap();
 
-function scaleAbsoluteFontSize(style) {
-  if (!style) return;
-  var size = style.getPropertyValue("font-size").trim();
-  if (!/^(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|in|cm|mm|q)$/i.test(size)) return;
-  style.setProperty("font-size", "calc(" + size + " * var(" + readerFontScaleProperty + ", 1))",
-    style.getPropertyPriority("font-size"));
+function isReaderReflowable(r) {
+  return r && r.manager && r.manager.layout && r.manager.layout.name === "reflowable";
 }
 
-function scaleBookFontRules(rules) {
-  if (!rules) return;
-  Array.prototype.forEach.call(rules, function (rule) {
-    scaleAbsoluteFontSize(rule.style);
-    if (rule.styleSheet) scaleBookFontSheet(rule.styleSheet);
-    else if (rule.cssRules) scaleBookFontRules(rule.cssRules);
+function readerFontOverride(state, element, property, value) {
+  var style = element.style;
+  state.overrides.push([style, property, style.getPropertyValue(property), style.getPropertyPriority(property)]);
+  style.setProperty(property, value, "important");
+}
+
+function watchReaderStylesheets(r, contents) {
+  var doc = contents.document;
+  if (!doc.head) return;
+  function watch(link) {
+    var remaining = 40;
+    function check() {
+      if (!link.isConnected || r.getContents().indexOf(contents) === -1) return;
+      // The sandbox can apply a linked sheet without exposing its rules or
+      // firing its load event. Check attachment without reading the CSSOM.
+      if (link.sheet) refreshReaderFont(r);
+      else if (--remaining) setTimeout(check, 150);
+    }
+    setTimeout(check, 0);
+  }
+  Array.prototype.forEach.call(doc.head.querySelectorAll('link[rel~="stylesheet"]'), function (link) {
+    if (!link.sheet) watch(link);
   });
-}
-
-function scaleBookFontSheet(sheet) {
-  // An external stylesheet can be readable by the chapter but not its script.
-  try { scaleBookFontRules(sheet.cssRules); } catch (e) {}
+  new MutationObserver(function (changes) {
+    changes.forEach(function (change) {
+      Array.prototype.forEach.call(change.addedNodes, function (node) {
+        if (node.localName === "link" && node.relList.contains("stylesheet")) watch(node);
+      });
+    });
+  }).observe(doc.head, {childList: true});
 }
 
 function applyReaderFontScale(r, contents) {
-  var layout = r.manager && r.manager.layout;
-  if (layout && layout.name === "pre-paginated") return;
   var doc = contents.document;
-  if (!doc || !doc.body) return;
+  if (!isReaderReflowable(r) || !doc || !doc.body || !contents.window) return;
+  var section = r.book.spine.get(contents.sectionIndex);
+  if (section && section.properties && section.properties.indexOf("rendition:layout-pre-paginated") !== -1) return;
+  var size = Number(lastTheme.fontSize) || readerDefaultFontSize;
+  var state = readerFontDocuments.get(doc);
+  if (!state) {
+    state = {overrides: []};
+    readerFontDocuments.set(doc, state);
+    // The reader sets text size explicitly. Leave browser text inflation out
+    // of the measurements, particularly in WebKit's wide paginated iframe.
+    doc.documentElement.style.setProperty("-webkit-text-size-adjust", "100%", "important");
+    watchReaderStylesheets(r, contents);
+  }
+  state.overrides.forEach(function (entry) {
+    entry[0].setProperty(entry[1], entry[2], entry[3]);
+  });
+  state.overrides.length = 0;
+
+  var body = doc.body;
   var root = doc.documentElement;
-  // 16 px is the reader's default. Body-relative styles already follow the
-  // epub.js body size. Scale author absolute sizes and the rem base separately
-  // so headings, notes and emphasis keep their proportions.
-  var scale = Number(lastTheme.fontSize) / 16;
-  if (!isFinite(scale) || scale <= 0) return;
-  var fonts = readerFontDocuments.get(doc);
-  if (!fonts) {
-    if (scale === 1) return;
-    fonts = {
-      rootSize: contents.window.getComputedStyle(root).fontSize,
-      inlineSize: root.style.getPropertyValue("font-size"),
-      inlinePriority: root.style.getPropertyPriority("font-size")
-    };
-    readerFontDocuments.set(doc, fonts);
-    Array.prototype.forEach.call(doc.styleSheets, scaleBookFontSheet);
-    Array.prototype.forEach.call(doc.body.querySelectorAll("[style]"), function (el) {
-      scaleAbsoluteFontSize(el.style);
+  var scale = size / readerDefaultFontSize;
+  readerFontOverride(state, body, "font-size", readerDefaultFontSize + "px");
+  if (scale === 1) return true;
+
+  // Use the browser's cascade at the default reader size. This also works
+  // for variables, calc(), and stylesheets whose rules cannot be read.
+  var view = contents.window;
+  var rootSize = parseFloat(view.getComputedStyle(root).fontSize);
+  var metrics = [];
+  [body].concat(Array.from(body.querySelectorAll("*"))).forEach(function (element) {
+    if (element.namespaceURI !== body.namespaceURI || !element.style) return;
+    var style = view.getComputedStyle(element);
+    metrics.push({
+      element: element,
+      font: parseFloat(style.fontSize) * scale,
+      line: parseFloat(style.lineHeight) * scale
     });
-  }
-  root.style.setProperty(readerFontScaleProperty, String(scale));
-  if (scale === 1) {
-    root.style.setProperty("font-size", fonts.inlineSize, fonts.inlinePriority);
-  } else {
-    root.style.setProperty("font-size", "calc(" + fonts.rootSize + " * var(" + readerFontScaleProperty + "))", "important");
-  }
+  });
+
+  // Inheritance, em and rem already handle many elements. Compare the
+  // resolved sizes before writing corrections, in a separate pass to avoid
+  // recalculating styles once per element.
+  if (isFinite(rootSize)) readerFontOverride(state, root, "font-size", rootSize * scale + "px");
+  body.style.setProperty("font-size", size + "px", "important");
+  var corrections = [];
+  metrics.forEach(function (metric) {
+    var style = view.getComputedStyle(metric.element);
+    if (Math.abs(parseFloat(style.fontSize) - metric.font) > 0.02) {
+      corrections.push([metric.element, "font-size", metric.font + "px"]);
+    }
+    if (Math.abs(parseFloat(style.lineHeight) - metric.line) > 0.02) {
+      corrections.push([metric.element, "line-height", metric.line + "px"]);
+    }
+  });
+  corrections.forEach(function (entry) {
+    readerFontOverride(state, entry[0], entry[1], entry[2]);
+  });
+  return true;
 }
 
 function registerReaderFontScaling(r) {
-  r.hooks.content.register(function (contents) { applyReaderFontScale(r, contents); });
+  r.hooks.content.register(function (contents) {
+    if (!applyReaderFontScale(r, contents)) return;
+    // The initial CFI offset needs the columns for the selected font size.
+    var view = r.views().displayed().find(function (v) { return v.contents === contents; });
+    if (view) view.expand();
+  });
+}
+
+function refreshReaderFont(r) {
+  if (!isReaderReflowable(r)) return Promise.resolve();
+  var start = r.location && r.location.start;
+  var section = start && r.book.spine.get(start.cfi);
+  r.getContents().forEach(function (contents) { applyReaderFontScale(r, contents); });
+  r.views().displayed().forEach(function (view) { view.expand(); });
+  // Re-seat the old text in the newly paginated view. Moving within an
+  // already loaded view keeps its text nodes and Classic highlight ranges.
+  var placement = section && r.views().find(section)
+    ? r.manager.display(section, start.cfi) : Promise.resolve();
+  return placement.then(function () { r.reportLocation(); });
 }
 
 function setFontSize(fontSize) {
-  lastTheme.fontSize = fontSize;
-  rendition.themes.fontSize(`${fontSize}px`);
-  rendition.getContents().forEach(function (contents) { applyReaderFontScale(rendition, contents); });
-  rendition.reportLocation();
-  if (blindRendition) {
-    blindRendition.themes.fontSize(`${fontSize}px`);
-    blindRendition.getContents().forEach(function (contents) { applyReaderFontScale(blindRendition, contents); });
-    autoScrollResync();
-  }
+  var size = Number(fontSize);
+  if (!isFinite(size) || size <= 0) return;
+  lastTheme.fontSize = size;
+  refreshReaderFont(rendition);
+  if (blindRendition) refreshReaderFont(blindRendition).then(autoScrollResync);
 }
 
 //get current page text
@@ -3712,6 +3768,8 @@ function updateTheme(backgroundColor, foregroundColor, customCss) {
   if (Object.keys(rules).length > 0) {
     rendition.themes.register("user-theme", rules);
     rendition.themes.select("user-theme");
+    if (rendition.getContents().length) refreshReaderFont(rendition);
+    if (blindRendition && blindRendition.getContents().length) refreshReaderFont(blindRendition);
   }
 }
 
